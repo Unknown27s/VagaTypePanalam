@@ -8,6 +8,12 @@ All notable changes to **VangaTypePanalam** will be documented in this file.
 
 - **Instant, Monkeytype-style typing on the main page**: the home practice area no longer shows the "Tap or click to start typing" pill — it auto-focuses (desktop) as soon as the text is ready, pressing any key after losing focus refocuses and still registers that character, and the passage dims/blurs while unfocused. Lessons, tests, and races keep the previous click-to-focus pill.
 - **Smoother per-keystroke rendering**: the caret reuses cached letter positions instead of re-measuring the DOM every key, letters change colour instantly (removed the ineffective pop/shake animations on inline letters), line scrolling is snappier, and the virtual keyboard now memoizes individual keys so typing no longer re-renders the whole keyboard.
+- **Dependency updates**: Next.js `16.3.5` → `16.5.1` (with `eslint-config-next`), React/React DOM `19.3.0` → `19.3.1`, `@neondatabase/neon-js` `0.7.0-beta` → `0.9.0-beta` (same beta channel), plus in-range updates for Prisma `7.10.1`, ESLint `10.17.0`, lucide-react `1.91.0`, recharts `3.11.3`, vite `8.4.3`, vitest `5.1.2`, zustand `5.1.0`, and others via `npm update` / `npm audit fix` (audit findings dropped from 32 to 9; the rest sit in the neon-js beta subtree and only have breaking fixes).
+- **TypeScript aligned to `^6.0.3`**: `typescript-eslint` (even its canary) only supports TypeScript `<6.1`, so the previous TypeScript 7 pin made `npm run lint` crash before checking any file. The lint toolchain now runs; it surfaces 127 pre-existing findings (85 errors / 42 warnings) that are tracked separately from this update.
+
+### Intentionally not updated
+
+- `prisma` stays on the `7.10.1` stable line (the `latest` tag currently points at an `8.0.0` release candidate), `next-auth` stays on `5.0.0-beta.32` (its newest beta; the `latest` tag is the older v4 line), and `@types/bcryptjs` / `@types/dompurify` stay put (their `latest` tags point at older versions than the ones already installed).
 
 ## [0.7.1] - 2026-10-11
 
