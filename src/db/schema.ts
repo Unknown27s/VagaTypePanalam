@@ -1,7 +1,7 @@
 /**
  * VangaTypePanalam — IndexedDB Schema Definitions
  *
- * Database: 'VANGA-typing-db' (version 2)
+ * Database: 'VANGA-typing-db' (version 3)
  * Stores: user-profile, key-stats, sessions, lesson-progress, sync-queue, word-cache
  */
 
@@ -74,6 +74,26 @@ export interface Session {
   level: number;
 }
 
+export interface SessionTotals {
+  count: number;
+  timeMs: number;
+  wpmSum: number;
+  accuracySum: number;
+}
+
+export interface SessionOverview extends SessionTotals {
+  days: Record<string, SessionTotals>;
+  peak: Partial<Record<Language, number>>;
+  lastSessionAt: number;
+}
+
+export interface CloudSyncState {
+  revision: string | null;
+  stats: Record<string, string>;
+  lessons: Record<string, string>;
+  profile: string | null;
+}
+
 export interface LessonProgress {
   lessonId: string; // e.g. "en-lesson-3"
   language: Language;
@@ -117,14 +137,31 @@ export interface VANGADB extends DBSchema {
     };
   };
 
+  'language-key-stats': {
+    key: [Language, string];
+    value: KeyStat;
+    indexes: { 'by-language': Language };
+  };
+
   sessions: {
     key: string;
-    value: Session;
+    value: Session & { pendingSync?: 0 | 1 };
     indexes: {
       'by-date': number;
       'by-synced': string;
       'by-language': Language;
+      'by-pending-sync': number;
     };
+  };
+
+  'session-overview': {
+    key: string;
+    value: SessionOverview;
+  };
+
+  'cloud-sync': {
+    key: string;
+    value: CloudSyncState;
   };
 
   'lesson-progress': {

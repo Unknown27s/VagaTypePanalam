@@ -48,7 +48,6 @@ export default function StatsPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      await fetchGamification();
       const [_sessions, _keyStats, _profile] = await Promise.all([
         getAllSessions(),
         getKeyStatsByLanguage(language),
@@ -61,10 +60,16 @@ export default function StatsPage() {
     } finally {
       setLoading(false);
     }
-  }, [language, fetchGamification]);
+  }, [language]);
 
   useEffect(() => {
-    loadData();
+    void fetchGamification();
+  }, [fetchGamification]);
+
+  useEffect(() => {
+    void loadData();
+    window.addEventListener('typing-progress-updated', loadData);
+    return () => window.removeEventListener('typing-progress-updated', loadData);
   }, [loadData]);
 
   const gamStats = useMemo<GamificationStats | null>(() => {

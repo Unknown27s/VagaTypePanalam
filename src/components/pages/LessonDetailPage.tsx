@@ -22,6 +22,7 @@ import { TAMIL_LESSONS } from '@/data/lessons/tamil';
 import { TANGLISH_LESSONS } from '@/data/lessons/tanglish';
 import { KEY_TO_FINGER, getFingerColor } from '@/data/keyboards/qwerty';
 import { recordLessonAttempt } from '@/db/lessonProgress';
+import { requestCloudSync } from '@/lib/sync';
 import type { Session, Language } from '@/db/schema';
 
 export default function LessonDetailPage({ lessonTitle: _lessonTitle }: { lessonTitle?: string | null }) {
@@ -86,6 +87,7 @@ export default function LessonDetailPage({ lessonTitle: _lessonTitle }: { lesson
       lesson.targetAccuracy
     );
     window.dispatchEvent(new Event('lesson-progress-updated'));
+    requestCloudSync();
   };
 
   const handleRetry = () => {

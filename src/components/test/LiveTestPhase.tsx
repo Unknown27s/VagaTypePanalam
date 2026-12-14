@@ -1,6 +1,5 @@
 'use client';
 
-import { useRef, useEffect } from 'react';
 import TypingArea from '@/components/typing/TypingArea';
 import { useTypingStore } from '@/store/typingStore';
 import type { Session } from '@/db/schema';
@@ -102,29 +101,8 @@ function TimedTypingWrapper({
   onComplete: (s: Session) => void;
   timeUp: boolean;
 }) {
-  const triggered = useRef(false);
-
-  useEffect(() => {
-    return () => {
-      triggered.current = false;
-    };
-  }, []);
-
   return (
-    <div
-      onKeyDownCapture={() => {
-        if (!triggered.current) {
-          triggered.current = true;
-          onFirstKey();
-        }
-      }}
-    >
-      <TypingArea
-        language={language}
-        mode="test"
-        onComplete={onComplete}
-        forceComplete={timeUp}
-      />
-    </div>
+    <TypingArea language={language} mode="test" onStart={onFirstKey}
+      onComplete={onComplete} forceComplete={timeUp} allowRestart={false} />
   );
 }

@@ -12,17 +12,16 @@ import { KeyProfiler } from './keyProfiler';
 import { calculateWPM, calculateRawWPM, calculateAccuracy, calculateKogasa, calculateBurstWPM } from './statsCalculator';
 import { generateAdaptiveText, generateLessonText } from './textGenerator';
 import { saveSession, generateSessionId } from '@/db/sessions';
-import { recordSessionInProfile } from '@/db/profile';
 import { getKeyStatsByLanguage } from '@/db/keyStats';
 import type { Language, Session, SessionMode, KeystrokeRecord } from '@/db/schema';
 import {
   IDLE_TIMEOUT_MS,
   MIN_SESSION_CHARS,
   PRACTICE_SEGMENT_LENGTH,
-  MAX_TEXT_BUFFER,
   DERIVED_STATS_TTL_MS,
 } from './constants';
 import { requestCloudSync } from '@/lib/sync';
+import { readBookPosition, saveBookPosition } from '@/lib/bookPosition';
 
 export type SessionState = 'idle' | 'ready' | 'typing' | 'finished';
 
@@ -81,7 +80,8 @@ export class SessionTracker {
   private activeWordIndex: number = 0;
   private currentWordInput: string = '';
   private wordInputHistory: string[] = [];
-  private wordCorrectness: Map<number, boolean> = new Map();
+  private wordCorrectness: Record<number, boolean> = {};
+  private wordStartOffset: number = 0;
   private typedChars: Map<number, string> = new Map();
 
   // Endless practice tracking
@@ -100,6 +100,9 @@ export class SessionTracker {
   private customText: string | undefined;
   private weeklyBookWords: string[] | undefined;
   private bookPositionIndex: number = 0; // Tracks current position in the book for sequential reading
+  private advancingSegment = false;
+  private segmentVersion = 0;
+  private destroyed = false;
 
   // Timing
   private startTime: number = 0;
@@ -152,23 +155,13 @@ export class SessionTracker {
     this.keyProfiler.loadFromStats(stats);
 
     this.targetKeys = targetKeys ?? [];
-    this.customText = customText;
+    this.customText = customText?.trim().replace(/\s+/g, ' ');
     this.weeklyBookWords = weeklyBookWords;
 
-    // Load book position from database if practicing a book
-    if (this.weeklyBookWords && this.weeklyBookWords.length > 0 && bookId) {
-      try {
-        const res = await fetch(`/api/reading-progress?bookId=${bookId}`);
-        if (res.ok) {
-          const data = await res.json();
-          this.bookPositionIndex = data.position || 0;
-        }
-      } catch (err) {
-        console.error('Failed to load reading position from database:', err);
-        // Fallback to localStorage
-        const savedPosition = localStorage.getItem('vanga-book-position');
-        this.bookPositionIndex = savedPosition ? parseInt(savedPosition, 10) : 0;
-      }
+    if (weeklyBookWords?.length && bookId) {
+      const position = await readBookPosition(bookId);
+      this.bookPositionIndex = Number.isSafeInteger(position) && position >= 0 && position < weeklyBookWords.length
+        ? position : 0;
     }
 
     // Generate or use provided text
@@ -234,7 +227,7 @@ export class SessionTracker {
    * Returns true if the character was correct, false otherwise.
    */
   processKeystroke(typedChar: string): boolean {
-    if (this._state === 'finished') return false;
+    if (!this.canType(typedChar)) return false;
 
     // Start timer on first keystroke
     if (this._state === 'ready') {
@@ -322,7 +315,7 @@ export class SessionTracker {
 
     // Determine if the word was typed correctly
     const wordCorrect = this.currentWordInput === currentWord;
-    this.wordCorrectness.set(this.activeWordIndex, wordCorrect);
+    this.wordCorrectness = { ...this.wordCorrectness, [this.activeWordIndex]: wordCorrect };
 
     // Calculate Burst WPM for this word
     const wordEndTime = now;
@@ -336,13 +329,17 @@ export class SessionTracker {
     this.currentWordInput = '';
     this.activeWordIndex++;
 
-    // Advance cursor past the space character in the full text
-    // Calculate cursor position: sum of all completed words + spaces
-    this.cursorPosition = this.calculateCursorPosition();
+    this.wordStartOffset += currentWord.length + 1;
+    this.cursorPosition = this.wordStartOffset;
+    this.wordStartTime = now;
 
     // Check if all words are completed
     if (this.activeWordIndex >= this.words.length) {
-      void this.finishSegment();
+      void this.finishSegment().catch((error) => {
+        this.advancingSegment = false;
+        if (this._state !== 'finished' && !this.destroyed) this.reset();
+        console.error('Could not open the next practice passage:', error);
+      });
       return wordCorrect;
     }
 
@@ -350,16 +347,20 @@ export class SessionTracker {
     return wordCorrect;
   }
 
-  /**
-   * Calculate the absolute cursor position from word-level state.
-   */
-  private calculateCursorPosition(): number {
-    let pos = 0;
-    for (let i = 0; i < this.activeWordIndex; i++) {
-      pos += (this.words[i]?.length ?? 0) + 1; // +1 for space
-    }
-    pos += this.currentWordInput.length;
-    return pos;
+  canType(key: string): boolean {
+    return (this._state === 'ready' || this._state === 'typing')
+      && !this.advancingSegment && !this.destroyed
+      && (key !== ' ' || this.currentWordInput.length > 0);
+  }
+
+  getExpectedKey(): string | null {
+    const word = this.words[this.activeWordIndex];
+    if (!word) return null;
+    return word[this.currentWordInput.length] ?? ' ';
+  }
+
+  isCurrentWordComplete(): boolean {
+    return this.currentWordInput === this.words[this.activeWordIndex];
   }
 
   /**
@@ -367,13 +368,13 @@ export class SessionTracker {
    * Does NOT cross word boundaries (Monkeytype behavior).
    */
   backspace(): void {
-    if (this._state === 'finished') return;
+    if (this._state === 'finished' || this.advancingSegment) return;
     // Don't backspace past the start of the current word
     if (this.currentWordInput.length === 0) return;
 
     // Remove the last character from current word input
     this.currentWordInput = this.currentWordInput.slice(0, -1);
-    this.cursorPosition = this.calculateCursorPosition();
+    this.cursorPosition = this.wordStartOffset + this.currentWordInput.length;
 
     // Adjust correct/error counts for the position we're removing
     const wasError = this.errorIndices.has(this.cursorPosition);
@@ -392,7 +393,7 @@ export class SessionTracker {
    * Delete the entire current word input (Ctrl+Backspace).
    */
   backspaceWord(): void {
-    if (this._state === 'finished') return;
+    if (this._state === 'finished' || this.advancingSegment) return;
     if (this.currentWordInput.length === 0) return;
 
     // Remove all characters of the current word input
@@ -410,7 +411,7 @@ export class SessionTracker {
     }
 
     this.currentWordInput = '';
-    this.cursorPosition = this.calculateCursorPosition();
+    this.cursorPosition = this.wordStartOffset;
     this.emitSnapshot();
   }
 
@@ -458,7 +459,7 @@ export class SessionTracker {
       currentWordInput: this.currentWordInput,
       // No-copy views — consumers only read/slice these arrays.
       wordInputHistory: this.wordInputHistory,
-      wordCorrectness: Object.fromEntries(this.wordCorrectness),
+      wordCorrectness: this.wordCorrectness,
       burstHistory: this.burstHistory,
       consistency: derived.consistency,
       slowestDigraphs: derived.slowestDigraphs,
@@ -533,6 +534,8 @@ export class SessionTracker {
    * Reset the session (for retrying same text).
    */
   reset(): void {
+    this.segmentVersion++;
+    this.advancingSegment = false;
     this.resetSessionState();
     this._state = 'ready';
     this.emitSnapshot();
@@ -542,35 +545,44 @@ export class SessionTracker {
    * Internal common reset for state variables.
    */
   private resetSessionState(): void {
-    this.cursorPosition = 0;
+    this.resetPassage();
     this.correctChars = 0;
     this.errorChars = 0;
     this.totalKeystrokes = 0;
     this.keystrokeLog = [];
     this.startTime = 0;
     this.lastKeystrokeTime = 0;
-    this.errorIndices.clear();
-    this.typedChars.clear();
-    this.activeWordIndex = 0;
-    this.currentWordInput = '';
-    this.wordInputHistory = [];
-    this.wordCorrectness.clear();
     this.wordStartTime = 0;
     this.burstHistory = [];
     this.allLatencies = [];
     this.derivedStatsCache = null;
     this.keyProfiler.resetDigraphState();
+    this.segmentsCompleted = 0;
+    this.totalWordsTyped = 0;
+  }
 
-    // Reset cumulative practice trackers ONLY if not in practice-segment loop
-    // Note: segmentsCompleted and totalWordsTyped are handled by finishSegment()
+  private resetPassage(): void {
+    this.cursorPosition = 0;
+    this.wordStartOffset = 0;
+    this.errorIndices = new Set();
+    this.typedChars = new Map();
+    this.activeWordIndex = 0;
+    this.currentWordInput = '';
+    this.wordInputHistory = [];
+    this.wordCorrectness = {};
   }
 
   /**
    * Clean up resources.
    */
   async destroy(): Promise<void> {
-    await this.keyProfiler.flush();
-    this.keyProfiler.destroy();
+    this.destroyed = true;
+    this.segmentVersion++;
+    try {
+      await this.keyProfiler.flush();
+    } finally {
+      this.keyProfiler.destroy();
+    }
   }
 
   /**
@@ -588,28 +600,14 @@ export class SessionTracker {
    * In lesson/test mode: finish the session.
    */
   private async finishSegment(): Promise<void> {
+    this.advancingSegment = true;
     if (this.mode === 'practice') {
       this.segmentsCompleted++;
       this.onSegmentComplete?.(this.segmentsCompleted);
       this.saveSegmentAsync();
 
-      if (this.weeklyBookWords && this.weeklyBookWords.length > 0) {
-        if (this.bookId) {
-          try {
-            await fetch('/api/reading-progress', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                bookId: this.bookId,
-                position: this.bookPositionIndex,
-              }),
-            });
-          } catch {
-            localStorage.setItem('vanga-book-position', this.bookPositionIndex.toString());
-          }
-        } else {
-          localStorage.setItem('vanga-book-position', this.bookPositionIndex.toString());
-        }
+      if (this.weeklyBookWords?.length && this.bookId) {
+        saveBookPosition(this.bookId, this.bookPositionIndex);
       }
 
       await this.continueToNextSegment();
@@ -625,40 +623,21 @@ export class SessionTracker {
    * Shared by practice and test modes.
    */
   private async continueToNextSegment(): Promise<void> {
-    const savedStartTime = this.startTime;
-    const savedLastKeystrokeTime = this.lastKeystrokeTime;
-    const savedCorrectChars = this.correctChars;
-    const savedErrorChars = this.errorChars;
-    const savedTotalKeystrokes = this.totalKeystrokes;
-    const savedKeystrokeLog = [...this.keystrokeLog];
-    const savedBurstHistory = [...this.burstHistory];
-    const savedAllLatencies = [...this.allLatencies];
-    const savedSegments = this.segmentsCompleted;
-    const savedTotalWords = this.totalWordsTyped;
-
-    this.text = await this.generateNextText();
+    const version = this.segmentVersion;
+    const text = await this.generateNextText();
+    if (version !== this.segmentVersion) return;
+    this.text = text;
     this.words = this.text.split(' ');
 
     this.sessionId = generateSessionId();
-    this.resetSessionState();
-
-    this.startTime = savedStartTime;
-    this.lastKeystrokeTime = savedLastKeystrokeTime;
-    this.correctChars = savedCorrectChars;
-    this.errorChars = savedErrorChars;
-    this.totalKeystrokes = savedTotalKeystrokes;
-    this.keystrokeLog = savedKeystrokeLog;
-    this.burstHistory = savedBurstHistory;
-    this.allLatencies = savedAllLatencies;
-    this.segmentsCompleted = savedSegments;
-    this.totalWordsTyped = savedTotalWords;
-
-    this.segmentStartCorrectChars = savedCorrectChars;
-    this.segmentStartTime = performance.now();
-    this.wordStartTime = performance.now();
-    this.lastKeystrokeTime = performance.now();
-
-    this._state = savedStartTime > 0 ? 'typing' : 'ready';
+    this.resetPassage();
+    this.keyProfiler.resetDigraphState();
+    this.segmentStartCorrectChars = this.correctChars;
+    const now = performance.now();
+    this.segmentStartTime = now;
+    this.wordStartTime = now;
+    this.lastKeystrokeTime = now;
+    this.advancingSegment = false;
     this.emitSnapshot();
   }
 
@@ -672,13 +651,18 @@ export class SessionTracker {
   }
 
   private async finish(): Promise<void> {
+    this.segmentVersion++;
     this._state = 'finished';
     this.derivedStatsCache = null; // final snapshot must be exact
     const endTime = performance.now();
     const durationMs = endTime - this.startTime;
 
     // Flush key stats to IDB
-    await this.keyProfiler.flush();
+    try {
+      await this.keyProfiler.flush();
+    } catch (error) {
+      console.error('Could not save per-key stats:', error);
+    }
 
     // Build session record
     const session: Session = {
@@ -702,10 +686,12 @@ export class SessionTracker {
 
     // Only save if meaningful session
     if (this.totalKeystrokes >= MIN_SESSION_CHARS) {
-      await saveSession(session);
-      await recordSessionInProfile(session.durationMs, session.wpm);
-      // Seamlessly sync to cloud if authenticated
-      void requestCloudSync();
+      try {
+        await saveSession(session);
+        requestCloudSync();
+      } catch (error) {
+        console.error('Could not save the typing session:', error);
+      }
     }
 
     this.onComplete?.(session);
@@ -739,17 +725,14 @@ export class SessionTracker {
       level: this.level,
     };
 
-    Promise.all([
-      saveSession(session),
-      recordSessionInProfile(session.durationMs, session.wpm),
-    ]).then(() => {
-      // Sync to cloud after local save is done (fire-and-forget)
-      void requestCloudSync();
-    }).catch(() => { }); // Silently swallow errors — non-critical
+    const flush = this.keyProfiler.flush().catch((error) => console.error('Could not save per-key stats:', error));
+    void flush.then(() => saveSession(session)).then(() => {
+      requestCloudSync();
+    }).catch((error) => console.error('Could not save the practice segment:', error));
   }
 
   private emitSnapshot(): void {
-    this.onStateChange?.(this.getSnapshot());
+    if (!this.destroyed) this.onStateChange?.(this.getSnapshot());
   }
 
   private getDefaultUnlockedKeys(): string[] {

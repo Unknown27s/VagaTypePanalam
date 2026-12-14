@@ -17,77 +17,57 @@ import { useUIStore } from '@/store/uiStore';
 import { useEffect, useState } from 'react';
 import { FileText, X, Zap, BookOpen } from 'lucide-react';
 import { getKeyStatsByLanguage } from '@/db/keyStats';
-
-interface WeeklyBook {
-  id: string;
-  title: string;
-  description: string;
-  content: string;
-  words: string[];
-}
+import { loadWeeklyBook } from '@/lib/loadWeeklyBook';
+import type { WeeklyBook } from '@/lib/practiceBook';
 
 export default function HomePage() {
-  const { language, showKeyboard, setOnline, isOnline } = useUIStore();
+  const language = useUIStore((s) => s.language);
+  const showKeyboard = useUIStore((s) => s.showKeyboard);
+  const isOnline = useUIStore((s) => s.isOnline);
   const [practiceMode, setPracticeMode] = useState<'adaptive' | 'weekly-book' | 'custom'>('adaptive');
   const [showCustomInput, setShowCustomInput] = useState(false);
   const [customDraft, setCustomDraft] = useState('');
   const [activeCustomText, setActiveCustomText] = useState<string | undefined>(undefined);
   const [weeklyBook, setWeeklyBook] = useState<WeeklyBook | null>(null);
+  const [bookStatus, setBookStatus] = useState<'loading' | 'unavailable'>('loading');
+  const [bookRetry, setBookRetry] = useState(0);
   const [instanceKey, setInstanceKey] = useState(0);
   const [heatmapData, setHeatmapData] = useState<Map<string, { accuracy: number; frequency: number }>>();
 
-  // Online/offline listener
   useEffect(() => {
-    setOnline(navigator.onLine);
-    const handleOnline = () => setOnline(true);
-    const handleOffline = () => setOnline(false);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, [setOnline]);
-
-  // Load heatmap data on language change
-  useEffect(() => {
+    if (!showKeyboard) return;
+    let cancelled = false;
     async function loadHeatmap() {
       try {
         const stats = await getKeyStatsByLanguage(language);
         const map = new Map<string, { accuracy: number; frequency: number }>();
         stats.forEach((s) => {
-          map.set(s.char.toLowerCase(), { accuracy: s.confidence, frequency: s.totalAttempts });
+          map.set(s.char.toLowerCase(), { accuracy: s.accuracy, frequency: s.totalAttempts });
         });
-        setHeatmapData(map);
-      } catch (e) { }
+        if (!cancelled) setHeatmapData(map);
+      } catch { /* The keyboard can still render without history. */ }
     }
-    loadHeatmap();
-  }, [language, instanceKey]);
+    void loadHeatmap();
+    window.addEventListener('typing-progress-updated', loadHeatmap);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('typing-progress-updated', loadHeatmap);
+    };
+  }, [language, showKeyboard]);
 
-  // Fetch active weekly book
   useEffect(() => {
-    async function fetchWeeklyBook() {
-      try {
-        const cached = localStorage.getItem('vanga-weekly-book');
-        if (cached) {
-          setWeeklyBook(JSON.parse(cached));
-        }
-        if (navigator.onLine) {
-          const res = await fetch('/api/practice-book/active');
-          if (res.ok) {
-            const data = await res.json();
-            if (data.success && data.book) {
-              setWeeklyBook(data.book);
-              localStorage.setItem('vanga-weekly-book', JSON.stringify(data.book));
-            }
-          }
-        }
-      } catch (err) {
-        console.error('Failed to load weekly book:', err);
-      }
-    }
-    fetchWeeklyBook();
-  }, [isOnline]);
+    if (practiceMode !== 'weekly-book' || weeklyBook) return;
+    const controller = new AbortController();
+    setBookStatus('loading');
+    void loadWeeklyBook(controller.signal).then((book) => {
+      if (controller.signal.aborted) return;
+      if (book) setWeeklyBook(book);
+      else setBookStatus('unavailable');
+    }).catch(() => {
+      if (!controller.signal.aborted) setBookStatus('unavailable');
+    });
+    return () => controller.abort();
+  }, [practiceMode, weeklyBook, isOnline, bookRetry]);
 
   const handleSubmitCustomText = () => {
     const trimmed = customDraft.trim();
@@ -106,28 +86,17 @@ export default function HomePage() {
 
   return (
     <>
-      {/* Beta Badge */}
-      <div className="beta-badge-banner">
-        <span className="badge-text">🚀 Beta Testing — VaagaTypePanalam v0.8</span>
-        <a href="https://github.com/Unknown27s/VagaTypePanalam/issues" target="_blank" rel="noopener noreferrer" className="badge-link">
-          Feedback
-        </a>
-      </div>
-
-      <main className="three-col-layout animate-fade-in">
-        {/* ── Left Sidebar ── */}
-        <LeftSidebar language={language} />
-
-        {/* ── Center: Typing Interface ── */}
+      <main className="three-col-layout practice-layout">
         <div className="center-column">
+          <h1 className="practice-title">Typing Practice</h1>
 
           {/* ── Practice Mode Segmented selector ── */}
-          <div className="practice-mode-selector">
+          <div className="practice-mode-selector" role="group" aria-label="Practice mode">
             <button
               className={`mode-btn ${practiceMode === 'adaptive' ? 'active' : ''}`}
+              aria-pressed={practiceMode === 'adaptive'}
               onClick={() => {
                 setPracticeMode('adaptive');
-                handleClearCustom();
               }}
             >
               <Zap size={14} />
@@ -136,18 +105,18 @@ export default function HomePage() {
 
             <button
               className={`mode-btn ${practiceMode === 'weekly-book' ? 'active' : ''}`}
+              aria-pressed={practiceMode === 'weekly-book'}
               onClick={() => {
                 setPracticeMode('weekly-book');
-                handleClearCustom();
               }}
-              title={weeklyBook ? `Active Book: ${weeklyBook.title}` : 'Loading active book...'}
             >
               <BookOpen size={14} />
-              <span>Weekly Book Practice</span>
+              <span>Weekly Book</span>
             </button>
 
             <button
               className={`mode-btn ${practiceMode === 'custom' ? 'active' : ''}`}
+              aria-pressed={practiceMode === 'custom'}
               onClick={() => {
                 setPracticeMode('custom');
                 setShowCustomInput(true);
@@ -161,6 +130,7 @@ export default function HomePage() {
           {/* Custom Text Input Panel */}
           {practiceMode === 'custom' && showCustomInput && !activeCustomText && (
             <div className="custom-panel">
+              <label htmlFor="custom-text-input">Text to practice</label>
               <textarea
                 className="custom-textarea"
                 placeholder="Paste or type any text here…"
@@ -181,7 +151,10 @@ export default function HomePage() {
                 </button>
                 <button
                   className="btn btn-ghost"
-                  onClick={() => setShowCustomInput(false)}
+                  onClick={() => {
+                    setShowCustomInput(false);
+                    setPracticeMode('adaptive');
+                  }}
                 >
                   Cancel
                 </button>
@@ -193,7 +166,10 @@ export default function HomePage() {
           {/* Custom Text Indicator Badge */}
           {practiceMode === 'custom' && activeCustomText && (
             <div className="custom-toolbar">
-              <button className="custom-badge" onClick={handleClearCustom} title="Clear custom text">
+              <button className="custom-badge" onClick={() => {
+                handleClearCustom();
+                setShowCustomInput(true);
+              }} aria-label="Replace custom text">
                 <FileText size={14} />
                 <span>Custom text active</span>
                 <X size={14} />
@@ -209,17 +185,33 @@ export default function HomePage() {
               {weeklyBook.description && (
                 <span className="banner-desc">{weeklyBook.description}</span>
               )}
+              <span className="quote-hint">Use the regular <kbd>&apos;</kbd> and <kbd>&quot;</kbd> keys for quotes.</span>
             </div>
           )}
 
-          <TypingArea
-            key={`${practiceMode}-${instanceKey}`}
-            language={language}
-            mode="practice"
-            customText={practiceMode === 'custom' ? activeCustomText : undefined}
-            weeklyBookWords={practiceMode === 'weekly-book' ? (weeklyBook?.words || []) : undefined}
-            bookId={practiceMode === 'weekly-book' ? weeklyBook?.id : undefined}
-          />
+          {practiceMode === 'weekly-book' && !weeklyBook && (
+            <div className="book-status">
+              <p role="status">{bookStatus === 'loading'
+                ? 'Loading the weekly book…'
+                : isOnline ? 'The weekly book is unavailable.' : 'Go online to download this week’s book.'}</p>
+              {bookStatus === 'unavailable' && isOnline && (
+                <button className="btn btn-secondary" onClick={() => setBookRetry((value) => value + 1)}>Try again</button>
+              )}
+            </div>
+          )}
+
+          {(practiceMode === 'adaptive' || (practiceMode === 'custom' && activeCustomText)
+            || (practiceMode === 'weekly-book' && weeklyBook)) && (
+            <TypingArea
+              key={`${practiceMode}-${instanceKey}`}
+              language={language}
+              mode="practice"
+              autoFocus
+              customText={practiceMode === 'custom' ? activeCustomText : undefined}
+              weeklyBookWords={practiceMode === 'weekly-book' ? weeklyBook?.words : undefined}
+              bookId={practiceMode === 'weekly-book' ? weeklyBook?.id : undefined}
+            />
+          )}
 
           {showKeyboard && (
             <div className="keyboard-section">
@@ -228,14 +220,38 @@ export default function HomePage() {
           )}
         </div>
 
-        {/* ── Right Sidebar ── */}
-        <RightSidebar />
+        <div className="progress-column"><LeftSidebar language={language} /></div>
+        <div className="analytics-column"><RightSidebar /></div>
+        <a href="https://github.com/Unknown27s/VagaTypePanalam/issues" target="_blank" rel="noopener noreferrer" className="practice-feedback">
+          Send beta feedback
+        </a>
 
         <style jsx>{`
+        .practice-layout {
+          grid-template-areas: 'progress practice analytics' '. feedback .';
+          align-content: start;
+        }
+
+        .progress-column { grid-area: progress; min-width: 0; }
+        .analytics-column { grid-area: analytics; min-width: 0; }
+        .practice-feedback {
+          grid-area: feedback;
+          justify-self: center;
+          color: var(--text-secondary);
+          font-size: var(--text-sm);
+        }
+
         .center-column {
+          grid-area: practice;
           display: flex;
           flex-direction: column;
           min-width: 0;
+        }
+
+        .practice-title {
+          margin-bottom: var(--space-sm);
+          text-align: center;
+          font-size: var(--text-2xl);
         }
 
         .practice-mode-selector {
@@ -280,6 +296,7 @@ export default function HomePage() {
 
         .weekly-book-banner {
           display: flex;
+          flex-wrap: wrap;
           align-items: center;
           justify-content: center;
           gap: var(--space-md);
@@ -290,6 +307,10 @@ export default function HomePage() {
           margin-bottom: var(--space-md);
           animation: fade-in 0.3s ease;
         }
+
+        .quote-hint, .book-status { color: var(--text-secondary); font-size: var(--text-sm); }
+        .book-status { padding: var(--space-lg); text-align: center; }
+        .book-status button { margin-top: var(--space-sm); }
 
         .banner-badge {
           font-size: 0.65rem;
@@ -394,6 +415,20 @@ export default function HomePage() {
           display: flex;
           flex-direction: column;
           align-items: center;
+        }
+
+        @media (max-width: 1024px) {
+          .practice-layout {
+            grid-template-areas: 'practice' 'progress' 'analytics' 'feedback';
+          }
+        }
+
+        @media (max-width: 640px) {
+          .practice-mode-selector { width: 100%; }
+          .mode-btn { flex: 1; justify-content: center; min-height: 44px; padding: 4px 6px; }
+          .mode-btn svg { display: none; }
+          .keyboard-section { margin-top: 0; }
+          .custom-panel-actions { flex-wrap: wrap; }
         }
       `}</style>
       </main>

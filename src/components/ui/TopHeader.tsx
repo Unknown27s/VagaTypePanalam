@@ -6,7 +6,6 @@ import { usePathname } from 'next/navigation';
 import { useUIStore } from '@/store/uiStore';
 import type { Language, KeyboardLayout } from '@/db/schema';
 import { useSession, signOut } from 'next-auth/react';
-import { requestCloudSync } from '@/lib/sync';
 import Image from 'next/image';
 import {
   Sun, Moon, Globe, WifiOff, Menu, X,
@@ -46,14 +45,17 @@ export default function TopHeader() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<'pending' | 'synced' | 'ready'>('pending');
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
   useEffect(() => {
-    if (session) void requestCloudSync();
-  }, [session]);
+    const update = (event: Event) => setSyncStatus((event as CustomEvent<typeof syncStatus>).detail);
+    window.addEventListener('cloud-sync-status', update);
+    return () => window.removeEventListener('cloud-sync-status', update);
+  }, []);
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -98,6 +100,12 @@ export default function TopHeader() {
     item.appendChild(ripple);
     setTimeout(() => ripple.remove(), 600);
   }, []);
+
+  const syncLabel = !isOnline ? 'Saved on this device' : {
+    pending: 'Cloud sync pending',
+    synced: 'Synced to cloud',
+    ready: 'Ready to sync progress',
+  }[syncStatus];
 
   return (
     <header className="top-header">
@@ -321,7 +329,7 @@ export default function TopHeader() {
                           )}
                           <div className="dd-user-info">
                             <span className="dd-user-name">{session.user?.name || 'User'}</span>
-                            <span className="dd-user-sub">Synced to cloud</span>
+                            <span className="dd-user-sub">{syncLabel}</span>
                           </div>
                           <Cloud size={12} className="dd-cloud-icon" />
                         </div>

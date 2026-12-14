@@ -20,10 +20,6 @@ vi.mock('@/db/sessions', () => ({
   generateSessionId: vi.fn(() => 'perf-session-id'),
 }));
 
-vi.mock('@/db/profile', () => ({
-  recordSessionInProfile: vi.fn().mockResolvedValue({ newBadges: [] }),
-}));
-
 vi.mock('@/lib/sync', () => ({
   requestCloudSync: vi.fn(),
 }));

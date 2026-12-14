@@ -8,9 +8,9 @@ import type { KeyStat, Language } from './schema';
 /**
  * Get stats for a specific key.
  */
-export async function getKeyStat(char: string): Promise<KeyStat | undefined> {
+export async function getKeyStat(char: string, language: Language = 'en'): Promise<KeyStat | undefined> {
   const db = await getDB();
-  return db.get('key-stats', char);
+  return db.get('language-key-stats', [language, char]);
 }
 
 /**
@@ -20,7 +20,7 @@ export async function getKeyStatsByLanguage(
   language: Language
 ): Promise<KeyStat[]> {
   const db = await getDB();
-  return db.getAllFromIndex('key-stats', 'by-language', language);
+  return db.getAllFromIndex('language-key-stats', 'by-language', language);
 }
 
 /**
@@ -36,7 +36,7 @@ export async function getWeakKeys(language: Language): Promise<KeyStat[]> {
  */
 export async function saveKeyStat(stat: KeyStat): Promise<void> {
   const db = await getDB();
-  await db.put('key-stats', stat);
+  await db.put('language-key-stats', stat);
 }
 
 /**
@@ -44,10 +44,11 @@ export async function saveKeyStat(stat: KeyStat): Promise<void> {
  */
 export async function batchSaveKeyStats(stats: KeyStat[]): Promise<void> {
   const db = await getDB();
-  const tx = db.transaction('key-stats', 'readwrite');
-  const store = tx.objectStore('key-stats');
+  const tx = db.transaction('language-key-stats', 'readwrite');
+  const store = tx.store;
   for (const stat of stats) {
-    await store.put(stat);
+    const current = await store.get([stat.language, stat.char]);
+    if (stat.lastPracticed >= (current?.lastPracticed ?? 0)) await store.put(stat);
   }
   await tx.done;
 }
@@ -103,5 +104,5 @@ export async function getKeysByConfidence(
  */
 export async function getAllKeyStats(): Promise<KeyStat[]> {
   const db = await getDB();
-  return db.getAll('key-stats');
+  return db.getAll('language-key-stats');
 }

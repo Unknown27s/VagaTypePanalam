@@ -9,19 +9,55 @@ import { openDB, type IDBPDatabase } from 'idb';
 import type { VANGADB } from './schema';
 
 const DB_NAME = 'VANGA-typing-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
-let dbInstance: IDBPDatabase<VANGADB> | null = null;
+let dbInstance: Promise<IDBPDatabase<VANGADB>> | null = null;
+let account: string | null = null;
+let configured = false;
+let resolveDatabaseName: (name: string) => void;
+const databaseName = new Promise<string>((resolve) => { resolveDatabaseName = resolve; });
+const localAccountKey = 'vanga-progress-account';
+
+export function getProgressAccount(): string | null {
+  return account;
+}
+
+export function getLastProgressAccount(): string | null {
+  try {
+    return localStorage.getItem(localAccountKey);
+  } catch {
+    return null;
+  }
+}
+
+/** Keep asynchronous saves on their original account when a user switches. */
+export function configureProgressScope(nextAccount: string | null): void {
+  if (configured) {
+    if (account !== nextAccount) window.location.reload();
+    return;
+  }
+  configured = true;
+  account = nextAccount;
+
+  let name = account ? `${DB_NAME}-account-${account}` : `${DB_NAME}-guest`;
+  try {
+    const ownerKey = 'vanga-legacy-progress-owner';
+    const owner = localStorage.getItem(ownerKey);
+    if (account && !owner) localStorage.setItem(ownerKey, account);
+    if (!owner || owner === account) name = DB_NAME;
+    if (account) localStorage.setItem(localAccountKey, account);
+    else localStorage.removeItem(localAccountKey);
+  } catch { /* Use separate databases if storage cannot remember the legacy owner. */ }
+  resolveDatabaseName(name);
+}
 
 /**
  * Get the database instance (creates it on first call).
  * Safe to call multiple times — returns the same instance.
  */
 export async function getDB(): Promise<IDBPDatabase<VANGADB>> {
-  if (dbInstance) return dbInstance;
-
-  dbInstance = await openDB<VANGADB>(DB_NAME, DB_VERSION, {
-    upgrade(db) {
+  if (!dbInstance) dbInstance = databaseName.then((name) => openDB<VANGADB>(name, DB_VERSION, {
+    upgrade(db, oldVersion, _newVersion, transaction) {
       // ── Store 1: User Profile ──
       if (!db.objectStoreNames.contains('user-profile')) {
         db.createObjectStore('user-profile', { keyPath: 'id' });
@@ -73,7 +109,32 @@ export async function getDB(): Promise<IDBPDatabase<VANGADB>> {
       if (!db.objectStoreNames.contains('word-cache')) {
         db.createObjectStore('word-cache', { keyPath: 'language' });
       }
+
+      if (oldVersion < 3) {
+        const languageKeys = db.createObjectStore('language-key-stats', { keyPath: ['language', 'char'] });
+        languageKeys.createIndex('by-language', 'language');
+        db.createObjectStore('session-overview');
+        db.createObjectStore('cloud-sync');
+        const sessions = transaction.objectStore('sessions');
+        sessions.createIndex('by-pending-sync', 'pendingSync');
+        // Older versions never recorded per-account acknowledgements.
+        if (oldVersion > 0) {
+          void (async () => {
+            const keyStats = await transaction.objectStore('key-stats').getAll();
+            for (const stat of keyStats) await languageKeys.put(stat);
+            for (let cursor = await sessions.openCursor(); cursor; cursor = await cursor.continue()) {
+              await cursor.update({ ...cursor.value, pendingSync: 1 });
+            }
+          })().catch(() => transaction.abort());
+        }
+      }
     },
+    blocking() {
+      closeDB();
+    },
+  })).catch((error) => {
+    dbInstance = null;
+    throw error;
   });
 
   return dbInstance;
@@ -84,7 +145,7 @@ export async function getDB(): Promise<IDBPDatabase<VANGADB>> {
  */
 export function closeDB(): void {
   if (dbInstance) {
-    dbInstance.close();
+    void dbInstance.then((db) => db.close());
     dbInstance = null;
   }
 }

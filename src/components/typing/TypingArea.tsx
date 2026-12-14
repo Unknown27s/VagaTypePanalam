@@ -11,9 +11,9 @@
  * - Daily goal progress bar
  */
 
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { MousePointerClick } from 'lucide-react';
+import { MousePointerClick, RotateCcw } from 'lucide-react';
 import { SessionTracker } from '@/engine/sessionTracker';
 import type { SessionSnapshot } from '@/engine/sessionTracker';
 import type { Language, Session } from '@/db/schema';
@@ -24,7 +24,8 @@ import { CARET_SPEED_SLOW, CARET_SPEED_MEDIUM, CARET_SPEED_FAST } from '@/engine
 import { soundEngine } from '@/engine/soundEngine';
 import { translateToTamil } from '@/data/keyboards/tamilInputMap';
 import { translateToOW } from '@/data/keyboards/owTamilInputMap';
-import type { KeyboardLayout } from '@/db/schema';
+import { resolveBookInput } from '@/lib/practiceBook';
+import { getPracticeSummary } from '@/db/sessions';
 import '@/styles/typing.css';
 
 interface TypingAreaProps {
@@ -34,12 +35,38 @@ interface TypingAreaProps {
   weeklyBookWords?: string[];
   bookId?: string;
   onComplete?: (session: Session) => void;
+  onStart?: () => void;
+  onRestart?: () => void;
+  allowRestart?: boolean;
   mode?: 'practice' | 'test' | 'lesson';
+  autoFocus?: boolean;
   forceComplete?: boolean;
   nextLessonId?: string;
   targetWpm?: number;
   targetAccuracy?: number;
 }
+
+const PassageWord = memo(function PassageWord({ word, typed = '', active = false, error = false, activeRef }: {
+  word: string;
+  typed?: string;
+  active?: boolean;
+  error?: boolean;
+  activeRef?: React.Ref<HTMLDivElement>;
+}) {
+  const letters = [];
+  for (let index = 0; index < Math.max(word.length, typed.length); index++) {
+    const character = word[index];
+    let status = 'upcoming';
+    if (index >= word.length) status = 'extra';
+    else if (index < typed.length) status = typed[index] === character ? 'correct' : 'error';
+    else if (active && index === typed.length) status = 'current';
+
+    letters.push(<span key={index} className={`letter ${status}`}>{character ?? typed[index]}</span>);
+  }
+  return <div ref={activeRef} className={`word${active ? ' word-active' : ''}${error ? ' word-error' : ''}`}>{letters}</div>;
+});
+
+const emptySnapshot: SessionSnapshot = useTypingStore.getState().snapshot;
 
 export default function TypingArea({
   language,
@@ -48,62 +75,51 @@ export default function TypingArea({
   weeklyBookWords,
   bookId,
   onComplete,
+  onStart,
+  onRestart,
+  allowRestart = true,
   mode = 'practice',
+  autoFocus = false,
   forceComplete = false,
   nextLessonId,
   targetWpm,
   targetAccuracy,
 }: TypingAreaProps) {
   const router = useRouter();
-  const [snapshot, setSnapshot] = useState<SessionSnapshot>({
-    state: 'idle',
-    text: '',
-    cursorPosition: 0,
-    correctChars: 0,
-    errorChars: 0,
-    totalKeystrokes: 0,
-    wpm: 0,
-    rawWpm: 0,
-    accuracy: 1,
-    elapsedMs: 0,
-    isComplete: false,
-    segmentsCompleted: 0,
-    totalWordsTyped: 0,
-    isCalibrated: true,
-    samplesCollected: 0,
-    errorIndices: [],
-    typedChars: {},
-    words: [],
-    activeWordIndex: 0,
-    currentWordInput: '',
-    wordInputHistory: [],
-    wordCorrectness: {},
-    burstHistory: [],
-    consistency: 1,
-    slowestDigraphs: [],
-  });
+  const [snapshot, setSnapshot] = useState(emptySnapshot);
+  const [attempt, setAttempt] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const [isFocused, setIsFocused] = useState(false);
   const [liveWpm, setLiveWpm] = useState(0);
-  const [caretPositionStyle, setCaretPositionStyle] = useState({ transform: 'translate(0, 0)', opacity: 0 });
-  const [contentTranslateY, setContentTranslateY] = useState(0);
   const [isIdle, setIsIdle] = useState(true);
-  const [idleStats, setIdleStats] = useState({ wpm: 0, accuracy: 1, todayTimeMs: 0 });
+  const [idleStats, setIdleStats] = useState<Awaited<ReturnType<typeof getPracticeSummary>> | null>(null);
   const [segmentFlash, setSegmentFlash] = useState(false);
 
   const isComposingRef = useRef(false);
+  const compositionEcho = useRef<string | null>(null);
 
   const trackerRef = useRef<SessionTracker | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const activeWordRef = useRef<HTMLDivElement>(null);
+  const caretRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const rafRef = useRef<number>(0);
-  const lastWpmUpdate = useRef<number>(0);
   const idleTimerRef = useRef<NodeJS.Timeout | null>(null);
   const segmentFlashTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const globalIdleStatsRef = useRef({ wpm: 0, accuracy: 1 });
-  const isProcessingRef = useRef<boolean>(false);
-  const updateStore = useTypingStore((s) => s.updateSnapshot);
-  const { soundEnabled, errorMode, caretSpeed, caretStyle, keyboardLayout } = useUIStore();
+  // Cached letter positions for the active word, so most keystrokes only
+  // write the caret transform instead of forcing a fresh layout read.
+  const caretCacheRef = useRef<{
+    word: HTMLDivElement;
+    width: number;
+    height: number;
+    letters: { x: number; y: number; width: number }[];
+  } | null>(null);
+  const soundEnabled = useUIStore((s) => s.soundEnabled);
+  const errorMode = useUIStore((s) => s.errorMode);
+  const caretSpeed = useUIStore((s) => s.caretSpeed);
+  const caretStyle = useUIStore((s) => s.caretStyle);
+  const keyboardLayout = useUIStore((s) => s.keyboardLayout);
 
   // Pick the right Tamil translation function based on layout selection
   const translateKey = useCallback(
@@ -116,26 +132,38 @@ export default function TypingArea({
     [language, keyboardLayout]
   );
 
-  // Keep latest onComplete in a ref to avoid re-init cycle if parent passes a new function
-  const onCompleteRef = useRef(onComplete);
+  const callbacks = useRef({ onComplete, onStart });
   useEffect(() => {
-    onCompleteRef.current = onComplete;
-  }, [onComplete]);
+    callbacks.current = { onComplete, onStart };
+  }, [onComplete, onStart]);
 
-  // Initialize session
-  const initSession = useCallback(async () => {
-    if (trackerRef.current) {
-      await trackerRef.current.destroy();
-    }
-
+  useEffect(() => {
+    let cancelled = false;
+    let lastPublishedAt = -Infinity;
+    let lastState: SessionSnapshot['state'] = 'idle';
+    let lastSegment = -1;
+    setLoadFailed(false);
+    setSnapshot(emptySnapshot);
+    const { updateSnapshot, setExpectedKey } = useTypingStore.getState();
+    updateSnapshot(emptySnapshot);
+    setExpectedKey(null);
     const tracker = new SessionTracker(language, mode, undefined, bookId);
     tracker.setCallbacks({
       onStateChange: (snap) => {
+        if (cancelled) return;
         setSnapshot(snap);
-        updateStore(snap);
+        setExpectedKey(snap.isComplete ? null : tracker.getExpectedKey());
+        const now = performance.now();
+        if (mode !== 'practice' || snap.state !== lastState
+          || snap.segmentsCompleted !== lastSegment || now - lastPublishedAt >= 250) {
+          updateSnapshot(snap);
+          lastPublishedAt = now;
+          lastState = snap.state;
+          lastSegment = snap.segmentsCompleted;
+        }
       },
       onComplete: (session) => {
-        onCompleteRef.current?.(session);
+        if (!cancelled) callbacks.current.onComplete?.(session);
       },
       onSegmentComplete: () => {
         // Flash a brief green indicator
@@ -144,57 +172,39 @@ export default function TypingArea({
         segmentFlashTimerRef.current = setTimeout(() => setSegmentFlash(false), 600);
       },
     });
-
-    await tracker.init(targetKeys, customText, weeklyBookWords, bookId);
-    trackerRef.current = tracker;
-  }, [language, targetKeys, customText, weeklyBookWords, bookId, mode, updateStore]);
-
-  // Load historical stats for Idle state display
-  useEffect(() => {
-    async function loadIdleStats() {
-      const { getAllSessions, getSessionsSince } = await import('@/db/sessions');
-
-      const startOfDay = new Date();
-      startOfDay.setHours(0, 0, 0, 0);
-      const todayMs = startOfDay.getTime();
-
-      // Refresh global averages on first load and when a session is completed.
-      if (globalIdleStatsRef.current.wpm === 0 || snapshot.isComplete) {
-        const sessions = await getAllSessions();
-        if (sessions.length > 0) {
-          globalIdleStatsRef.current = {
-            wpm: Math.round(sessions.reduce((sum, s) => sum + s.wpm, 0) / sessions.length),
-            accuracy: sessions.reduce((sum, s) => sum + s.accuracy, 0) / sessions.length,
-          };
-        }
-      }
-
-      const todaySessions = await getSessionsSince(todayMs);
-      const todayTimeMs = todaySessions.reduce((sum, s) => sum + s.durationMs, 0);
-
-      let avgWpm = globalIdleStatsRef.current.wpm;
-      let avgAccuracy = globalIdleStatsRef.current.accuracy;
-
-      if (todaySessions.length > 0) {
-        avgWpm = Math.round(todaySessions.reduce((sum, s) => sum + s.wpm, 0) / todaySessions.length);
-        avgAccuracy = todaySessions.reduce((sum, s) => sum + s.accuracy, 0) / todaySessions.length;
-      }
-
-      setIdleStats({ wpm: avgWpm, accuracy: avgAccuracy, todayTimeMs });
-    }
-
-    loadIdleStats();
-  }, [snapshot.isComplete, snapshot.segmentsCompleted]);
-
-  useEffect(() => {
-    initSession();
+    void tracker.init(targetKeys, customText, weeklyBookWords, bookId).then(() => {
+      if (!cancelled) trackerRef.current = tracker;
+    }).catch((error) => {
+      if (cancelled) return;
+      console.error('Could not start typing practice:', error);
+      setLoadFailed(true);
+    });
     return () => {
-      trackerRef.current?.destroy();
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+      cancelled = true;
+      trackerRef.current = null;
+      void tracker.destroy().catch((error) => console.error('Could not save per-key stats:', error));
       if (segmentFlashTimerRef.current) clearTimeout(segmentFlashTimerRef.current);
     };
-  }, [initSession]);
+  }, [language, targetKeys, customText, weeklyBookWords, bookId, mode, attempt]);
+
+  const ready = snapshot.state === 'idle' || snapshot.state === 'ready';
+  useEffect(() => {
+    if (mode !== 'practice') return;
+    let cancelled = false;
+    const refresh = () => {
+      void getPracticeSummary().then((summary) => {
+        if (!cancelled) setIdleStats(summary);
+      }).catch(() => {});
+    };
+    if (ready) {
+      refresh();
+      window.addEventListener('typing-progress-updated', refresh);
+    }
+    return () => {
+      cancelled = true;
+      window.removeEventListener('typing-progress-updated', refresh);
+    };
+  }, [mode, ready]);
 
   // Handle forcing finish from parent (used for timers)
   useEffect(() => {
@@ -205,123 +215,122 @@ export default function TypingArea({
 
   // Live WPM update loop
   useEffect(() => {
-    if (snapshot.state !== 'typing') return;
+    if (snapshot.state !== 'typing' || mode === 'test') {
+      setLiveWpm(0);
+      return;
+    }
+    const timer = setInterval(() => setLiveWpm(trackerRef.current?.getCurrentWPM() ?? 0), 250);
+    return () => clearInterval(timer);
+  }, [snapshot.state, mode]);
 
-    const updateLoop = (timestamp: number) => {
-      if (timestamp - lastWpmUpdate.current > 250) {
-        const tracker = trackerRef.current;
-        if (tracker) {
-          setLiveWpm(tracker.getCurrentWPM());
-        }
-        lastWpmUpdate.current = timestamp;
+  const updateLayout = useCallback((force = false) => {
+    const word = activeWordRef.current;
+    const caret = caretRef.current;
+    const content = contentRef.current;
+    if (!caret || !content) return;
+    if (!word) {
+      caret.style.opacity = '0';
+      content.style.transform = '';
+      caretCacheRef.current = null;
+      return;
+    }
+    const typedLength = Number(content.dataset.typedLength ?? 0);
+    const width = content.clientWidth;
+    const height = viewportRef.current?.clientHeight ?? 0;
+    const cache = caretCacheRef.current;
+    let letters = !force && cache && cache.word === word && cache.width === width
+      && cache.height === height && typedLength < cache.letters.length
+      ? cache.letters
+      : null;
+    if (!letters) {
+      letters = [];
+      for (let index = 0; index < word.children.length; index++) {
+        const child = word.children.item(index) as HTMLElement | null;
+        if (!child) continue;
+        letters.push({
+          x: word.offsetLeft + child.offsetLeft,
+          y: word.offsetTop + child.offsetTop,
+          width: child.offsetWidth,
+        });
       }
-      rafRef.current = requestAnimationFrame(updateLoop);
-    };
+      caretCacheRef.current = { word, width, height, letters };
+    }
+    const atEnd = typedLength >= letters.length;
+    const letter = atEnd ? letters[letters.length - 1] : letters[typedLength];
+    if (!letter) {
+      caret.style.opacity = '0';
+      return;
+    }
+    const x = atEnd ? letter.x + letter.width : letter.x;
+    const y = letter.y;
+    const lineHeight = (viewportRef.current?.clientHeight ?? word.offsetHeight * 3) / 3;
+    caret.style.transform = `translate(${x}px, ${y}px)`;
+    caret.style.opacity = '1';
+    content.style.transform = `translateY(${-Math.max(0, y - lineHeight)}px)`;
+  }, []);
 
-    rafRef.current = requestAnimationFrame(updateLoop);
-    return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    };
-  }, [snapshot.state]);
-
-  // Caret coordinate tracking + Smooth line scrolling
-  useEffect(() => {
-    const updateLayout = () => {
-      if (!containerRef.current) return;
-
-      // 1. Caret Positioning
-      const activeWord = containerRef.current.querySelector('.word.word-active') as HTMLElement;
-
-      if (activeWord) {
-        // Find letters within the active word
-        const letters = activeWord.querySelectorAll('.letter');
-        const typedLen = snapshot.currentWordInput.length;
-
-        let caretX = activeWord.offsetLeft;
-        let caretY = activeWord.offsetTop;
-
-        // If we have a letter at the current input index, place caret at its LEFT
-        if (typedLen < letters.length) {
-          const letterEl = letters[typedLen] as HTMLElement;
-          caretX += letterEl.offsetLeft;
-          caretY += letterEl.offsetTop;
-        } else {
-          // If we are past the last character (word finished or extra chars),
-          // place caret at the RIGHT of the last rendered letter
-          const lastLetter = letters[letters.length - 1] as HTMLElement;
-          if (lastLetter) {
-            caretX += lastLetter.offsetLeft + lastLetter.offsetWidth;
-            caretY += lastLetter.offsetTop;
-          }
-        }
-
-        setCaretPositionStyle({ transform: `translate(${caretX}px, ${caretY}px)`, opacity: 1 });
-      }
-
-      // 2. Smooth Line Scrolling (keep active word on the 2nd line if possible)
-      if (activeWord) {
-        const wordOffsetTop = (activeWord as HTMLElement).offsetTop;
-        const lineHeight = 48; // Matches 1.5rem * 2 in CSS
-
-        // If we've passed the first line, shift up so the active line stays in place
-        if (wordOffsetTop > lineHeight) {
-          setContentTranslateY(-(wordOffsetTop - lineHeight));
-        } else {
-          setContentTranslateY(0);
-        }
-      }
-    };
-
+  useLayoutEffect(() => {
     updateLayout();
+  }, [snapshot.currentWordInput, snapshot.activeWordIndex, snapshot.words, updateLayout]);
 
-    // Reset idle timer
-    setIsIdle(false);
-    if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-    idleTimerRef.current = setTimeout(() => setIsIdle(true), 1200);
-
-    // Re-check after a brief moment for layout shifts
-    const timeout = setTimeout(updateLayout, 50);
+  useEffect(() => {
+    const remeasure = () => updateLayout(true);
+    const observer = new ResizeObserver(remeasure);
+    if (viewportRef.current) observer.observe(viewportRef.current);
+    if (contentRef.current) observer.observe(contentRef.current);
+    document.fonts.addEventListener('loadingdone', remeasure);
     return () => {
-      clearTimeout(timeout);
-      if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+      observer.disconnect();
+      document.fonts.removeEventListener('loadingdone', remeasure);
     };
-  }, [snapshot.currentWordInput, snapshot.activeWordIndex, snapshot.text, isFocused]);
+  }, [updateLayout]);
 
-  // Handle keydown events
-  const isValidKeystroke = useCallback((key: string) => {
-    const currentWord = snapshot.words[snapshot.activeWordIndex] ?? '';
+  useEffect(() => {
+    setIsIdle(false);
+    idleTimerRef.current = setTimeout(() => setIsIdle(true), 1200);
+    return () => { if (idleTimerRef.current) clearTimeout(idleTimerRef.current); };
+  }, [snapshot.currentWordInput, snapshot.activeWordIndex, isFocused]);
 
-    if (errorMode === 'stopOnWord' && key === ' ') {
-      if (snapshot.currentWordInput !== currentWord) return false;
+  const restart = useCallback(() => {
+    if (onRestart) {
+      onRestart();
+    } else if (trackerRef.current && trackerRef.current.state !== 'finished') {
+      trackerRef.current.reset();
+      inputRef.current?.focus();
+    } else {
+      setAttempt((value) => value + 1);
+    }
+  }, [onRestart]);
+
+  const typeCharacter = useCallback((raw: string) => {
+    const tracker = trackerRef.current;
+    if (!tracker) return;
+    const expected = tracker.getExpectedKey();
+    const mapped = translateKey(raw) ?? raw;
+    const character = bookId ? resolveBookInput(raw, mapped, expected) : mapped;
+    if (!tracker.canType(character)) return;
+
+    const blocked = character === ' '
+      ? errorMode !== 'free' && !tracker.isCurrentWordComplete()
+      : errorMode === 'stopOnLetter' && character !== expected;
+    if (blocked) {
+      if (soundEnabled) soundEngine.playError();
+      return;
     }
 
-    if (errorMode === 'stopOnLetter') {
-      if (key === ' ') {
-        if (snapshot.currentWordInput !== currentWord) return false;
-      } else {
-        const expectedChar = currentWord[snapshot.currentWordInput.length];
-        if (!expectedChar || key !== expectedChar) return false;
-      }
+    const starting = tracker.state === 'ready';
+    const correct = tracker.processKeystroke(character);
+    if (starting) callbacks.current.onStart?.();
+    if (soundEnabled) {
+      if (correct) soundEngine.playKeystroke();
+      else soundEngine.playError();
     }
-
-    return true;
-  }, [snapshot.words, snapshot.activeWordIndex, snapshot.currentWordInput, errorMode]);
+  }, [bookId, translateKey, errorMode, soundEnabled]);
 
   const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
+    (e: React.KeyboardEvent<HTMLInputElement>) => {
       const tracker = trackerRef.current;
-      if (!tracker || isProcessingRef.current) return;
-      if (isComposingRef.current) return; // Let IME handle it
-
-      if (e.key === 'Tab' || e.key === 'Escape') {
-        e.preventDefault();
-        if (snapshot.isComplete) {
-          initSession();
-        } else {
-          tracker.reset();
-        }
-        return;
-      }
+      if (!tracker || isComposingRef.current || e.nativeEvent.isComposing) return;
 
       if (e.key === 'Backspace') {
         e.preventDefault();
@@ -334,160 +343,94 @@ export default function TypingArea({
       }
 
       if (e.ctrlKey || e.altKey || e.metaKey) return;
-      if (e.key === 'Shift' || e.key === 'CapsLock' || e.key === 'Control') return;
-
       if (e.key.length !== 1) return;
-
-      // Tamil input translation: convert physical QWERTY key to Tamil character
-      const typedChar = translateKey(e.key) ?? e.key;
-
-      // Unified Error Mode Intercepts
-      if (!isValidKeystroke(typedChar)) {
-        e.preventDefault();
-        if (soundEnabled) soundEngine.playError();
-        return;
-      }
-
       e.preventDefault();
-
-      isProcessingRef.current = true;
-      try {
-        const correct = tracker.processKeystroke(typedChar);
-
-        if (!correct) {
-          if (soundEnabled) {
-            soundEngine.playError();
-          }
-        } else {
-          if (soundEnabled) {
-            soundEngine.playKeystroke();
-          }
-        }
-      } finally {
-        isProcessingRef.current = false;
-      }
+      typeCharacter(e.key);
     },
-    [snapshot.isComplete, initSession, soundEnabled, isValidKeystroke, language]
+    [typeCharacter]
   );
 
-  const handleFocus = useCallback(() => {
-    setIsFocused(true);
-    inputRef.current?.focus();
+  // Monkeytype-style: on auto-focus surfaces the user can just start
+  // typing as soon as the text is ready — no click needed first.
+  useEffect(() => {
+    if (!autoFocus || snapshot.state !== 'ready') return;
+    const input = inputRef.current;
+    if (!input || input.disabled) return;
+    // A modal dialog (e.g. the welcome dialog) owns focus while open, and
+    // focusing on touch devices would pop the on-screen keyboard unasked.
+    if (document.querySelector('dialog[open]')) return;
+    if (window.matchMedia('(pointer: coarse)').matches) return;
+    input.focus({ preventScroll: true });
+  }, [autoFocus, snapshot.state]);
+
+  // If focus is lost (clicked a sidebar, pressed Tab, …), the next
+  // character refocuses the input and still counts — nothing is swallowed.
+  useEffect(() => {
+    if (!autoFocus) return;
+    const handleWindowKeyDown = (event: KeyboardEvent) => {
+      const input = inputRef.current;
+      if (!input || input.disabled || document.activeElement === input) return;
+      if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (document.querySelector('dialog[open]')) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if ((event.key === ' ' || event.key === 'Enter')
+        && target?.closest('button, a, [role="button"]')) return;
+      if (event.key.length !== 1 && event.key !== 'Backspace') return;
+      event.preventDefault();
+      input.focus({ preventScroll: true });
+      if (event.key === 'Backspace') trackerRef.current?.backspace();
+      else typeCharacter(event.key);
+    };
+    window.addEventListener('keydown', handleWindowKeyDown, true);
+    return () => window.removeEventListener('keydown', handleWindowKeyDown, true);
+  }, [autoFocus, typeCharacter]);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    const handleDelete = (event: InputEvent) => {
+      if (event.inputType === 'deleteContentBackward' && !isComposingRef.current && event.cancelable) {
+        event.preventDefault();
+        trackerRef.current?.backspace();
+      }
+    };
+    input?.addEventListener('beforeinput', handleDelete);
+    return () => input?.removeEventListener('beforeinput', handleDelete);
   }, []);
 
-  const handleBlur = useCallback(() => {
-    setIsFocused(false);
-  }, []);
-
-  const handleInput = useCallback(
-    (e: React.FormEvent<HTMLInputElement>) => {
-      const tracker = trackerRef.current;
-      if (!tracker || isProcessingRef.current) return;
-
-      const input = e.currentTarget;
-      const typed = input.value;
-      input.value = '';
-
-      // If backspace was pressed on mobile/IME, handle input deletion
-      // (This is a simplified web approximation for android backspace)
-      if (e.nativeEvent && (e.nativeEvent as InputEvent).inputType === 'deleteContentBackward') {
-        tracker.backspace();
-        return;
-      }
-
-      isProcessingRef.current = true;
-      try {
-        for (const rawChar of typed) {
-          // Tamil input translation for mobile/IME input
-          const char = translateKey(rawChar) ?? rawChar;
-
-          if (!isValidKeystroke(char)) {
-            if (soundEnabled) soundEngine.playError();
-            continue;
-          }
-
-          const correct = tracker.processKeystroke(char);
-          if (soundEnabled) {
-            if (correct) soundEngine.playKeystroke();
-            else soundEngine.playError();
-          }
-        }
-      } finally {
-        isProcessingRef.current = false;
-      }
-    },
-    [soundEnabled, isValidKeystroke, language]
-  );
-
-  // Render word-based DOM hierarchy
-  const renderWords = () => {
-    if (!snapshot.words || snapshot.words.length === 0) return null;
-
-    return snapshot.words.map((word, wordIdx) => {
-      const isActive = wordIdx === snapshot.activeWordIndex;
-      const isPast = wordIdx < snapshot.activeWordIndex;
-
-      let wordClass = 'word';
-      if (isActive) wordClass += ' word-active';
-      if (isPast && snapshot.wordCorrectness[wordIdx] === false) wordClass += ' word-error';
-
-      // Reconstruct the expected letters and extra typed letters
-      const expectedChars = word.split('');
-      const typedInput = isActive ? snapshot.currentWordInput : (snapshot.wordInputHistory[wordIdx] ?? '');
-
-      const letters = [];
-      const maxLen = Math.max(expectedChars.length, typedInput.length);
-
-      for (let i = 0; i < maxLen; i++) {
-        const expected = expectedChars[i];
-        const typed = typedInput[i];
-
-        let letterClass = 'letter';
-        let displayChar = expected;
-
-        if (i >= expectedChars.length) {
-          // Extra character
-          letterClass += ' extra';
-          displayChar = typed;
-        } else if (typed !== undefined) {
-          // Typed character
-          if (typed === expected) {
-            letterClass += ' correct';
-          } else {
-            letterClass += ' error';
-          }
-        } else if (isActive && i === typedInput.length) {
-          // Current cursor position
-          letterClass += ' current';
-        } else {
-          // Upcoming character
-          letterClass += ' upcoming';
-        }
-
-        letters.push(
-          <span key={i} className={letterClass}>
-            {displayChar}
-          </span>
-        );
-      }
-
-      return (
-        <div key={wordIdx} className={wordClass} data-word-index={wordIdx}>
-          {letters}
-        </div>
-      );
-    });
+  const handleInput = (e: React.FormEvent<HTMLInputElement>) => {
+    const event = e.nativeEvent as InputEvent;
+    if (isComposingRef.current || event.isComposing) return;
+    const input = e.currentTarget;
+    const typed = input.value;
+    input.value = '';
+    const echo = compositionEcho.current;
+    compositionEcho.current = null;
+    if (echo && (typed === echo || event.inputType === 'insertCompositionText')) return;
+    if (event.inputType === 'deleteContentBackward') trackerRef.current?.backspace();
+    else for (const character of typed) typeCharacter(character);
   };
 
-  const displayWpm = snapshot.state === 'idle' ? idleStats.wpm : (snapshot.state === 'typing' ? liveWpm : snapshot.wpm);
-  const displayAccuracy = snapshot.state === 'idle' ? idleStats.accuracy : snapshot.accuracy;
-  const displayElapsedMs = snapshot.state === 'idle' ? idleStats.todayTimeMs : snapshot.elapsedMs;
+  const { words, activeWordIndex, wordInputHistory, wordCorrectness } = snapshot;
+  const finishWord = snapshot.state === 'typing' && activeWordIndex === words.length - 1
+    && snapshot.currentWordInput === words[activeWordIndex];
+  const completedWords = useMemo(() => words.slice(0, activeWordIndex).map((word, index) => (
+    <PassageWord key={index} word={word} typed={wordInputHistory[index]} error={wordCorrectness[index] === false} />
+  )), [words, activeWordIndex, wordInputHistory, wordCorrectness]);
+  const upcomingWords = useMemo(() => words.slice(activeWordIndex + 1).map((word, index) => (
+    <PassageWord key={activeWordIndex + index + 1} word={word} />
+  )), [words, activeWordIndex]);
+
+  const displayWpm = ready ? idleStats?.wpm : (snapshot.state === 'typing' ? liveWpm : snapshot.wpm);
+  const displayAccuracy = ready ? idleStats?.accuracy : snapshot.accuracy;
+  const displayElapsedMs = ready ? idleStats?.todayTimeMs : snapshot.elapsedMs;
 
   // Flash the accuracy value red briefly whenever it drops (error feedback)
   const [accuracyDropped, setAccuracyDropped] = useState(false);
   const prevAccuracyRef = useRef(displayAccuracy);
   useEffect(() => {
-    if (displayAccuracy < prevAccuracyRef.current - 0.0001) {
+    if (displayAccuracy != null && prevAccuracyRef.current != null
+      && displayAccuracy < prevAccuracyRef.current - 0.0001) {
       setAccuracyDropped(true);
       const t = setTimeout(() => setAccuracyDropped(false), 320);
       prevAccuracyRef.current = displayAccuracy;
@@ -501,84 +444,85 @@ export default function TypingArea({
 
   return (
     <div className="typing-container">
-      {/* ── Compact Inline Metrics Bar ── */}
-      <div className={`inline-metrics ${segmentFlash ? 'segment-flash' : ''}`}>
+      {mode !== 'test' && <div className={`inline-metrics ${segmentFlash ? 'segment-flash' : ''}`}>
         <div className="im-stat">
           <span className="im-label">WPM</span>
-          <span className={`im-value im-primary tnum ${segmentFlash ? 'value-pop' : ''}`}>{displayWpm.toFixed(0)}</span>
+          <span className={`im-value im-primary tnum ${segmentFlash ? 'value-pop' : ''}`}>{displayWpm?.toFixed(0) ?? '—'}</span>
         </div>
         <div className="im-divider" />
         <div className="im-stat">
           <span className="im-label">ACCURACY</span>
-          <span className={`im-value tnum ${accuracyDropped ? 'value-drop' : ''}`}>{(displayAccuracy * 100).toFixed(1)}<small>%</small></span>
+          <span className={`im-value tnum ${accuracyDropped ? 'value-drop' : ''}`}>
+            {displayAccuracy == null ? '—' : <>{(displayAccuracy * 100).toFixed(1)}<small>%</small></>}
+          </span>
         </div>
         <div className="im-divider" />
         <div className="im-stat">
           <span className="im-label">TIME</span>
-          <span className="im-value tnum">{formatDuration(displayElapsedMs)}</span>
+          <span className="im-value tnum">{displayElapsedMs == null ? '—' : formatDuration(displayElapsedMs)}</span>
         </div>
-      </div>
+      </div>}
 
       {/* ── Text Display ── */}
       <div
-        ref={containerRef}
-        className={`text-display ${isFocused ? 'focused' : ''}`}
-        tabIndex={0}
-        onKeyDown={handleKeyDown}
-        onFocus={handleFocus}
-        onBlur={handleBlur}
-        onClick={handleFocus}
-        role="textbox"
-        aria-label="Typing practice area"
+        className={`text-display ${isFocused ? 'focused' : ''}${autoFocus ? ' typing-autofocus' : ''}`}
+        onClick={() => inputRef.current?.focus()}
       >
         <input
           ref={inputRef}
           className="hidden-input"
+          data-typing-input
           type="text"
+          aria-label="Typing practice area"
+          disabled={snapshot.state === 'idle' || snapshot.isComplete}
           autoCapitalize="off"
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
+          onKeyDown={handleKeyDown}
+          onFocus={() => setIsFocused(true)}
+          onBlur={() => setIsFocused(false)}
           onInput={handleInput}
           onCompositionStart={() => {
             isComposingRef.current = true;
           }}
           onCompositionEnd={(e) => {
             isComposingRef.current = false;
-            // Some IMEs wait until end to fire input
-            if (e.data) {
-              const syntheticEvent = {
-                currentTarget: { value: e.data },
-                nativeEvent: { inputType: 'insertText' }
-              } as unknown as React.FormEvent<HTMLInputElement>;
-              handleInput(syntheticEvent);
-            }
+            e.currentTarget.value = '';
+            if (!e.data) return;
+            compositionEcho.current = e.data;
+            setTimeout(() => { compositionEcho.current = null; }, 0);
+            for (const character of e.data) typeCharacter(character);
           }}
-          aria-hidden="true"
-          tabIndex={-1}
         />
 
-        <div className="text-viewport">
+        <div className="text-viewport" ref={viewportRef} lang={language === 'ta' ? 'ta' : 'en'}>
           <div
+            ref={contentRef}
             className="text-content"
-            style={{
-              transform: `translateY(${contentTranslateY}px)`,
-              '--caret-speed': `${caretSpeedMs}ms`
-            } as React.CSSProperties}
+            data-typed-length={snapshot.currentWordInput.length}
+            style={{ '--caret-speed': `${caretSpeedMs}ms` } as React.CSSProperties}
           >
             <div
               className={`caret caret-${activeCaretStyle} ${isIdle ? 'blinking' : ''}`}
-              style={caretPositionStyle}
+              ref={caretRef}
             />
-            {renderWords()}
+            {completedWords}
+            {words[activeWordIndex] != null && (
+              <PassageWord key={activeWordIndex} word={words[activeWordIndex]}
+                typed={snapshot.currentWordInput} active activeRef={activeWordRef} />
+            )}
+            {upcomingWords}
           </div>
         </div>
 
-        {/* Focus affordance — shown whenever the typing field is not focused */}
-        {!isFocused && (
-          <div className="focus-hint" aria-hidden="true">
-            <MousePointerClick size={15} />
-            <span>Click here to focus</span>
+        {/* Focus affordance — auto-focus surfaces (main page) skip the pill
+            because typing starts immediately; only a load failure still
+            shows so the problem is visible next to the retry button. */}
+        {!snapshot.isComplete && (loadFailed || (!autoFocus && !isFocused)) && (
+          <div className="focus-hint" role={snapshot.state === 'idle' ? 'status' : undefined}>
+            <MousePointerClick size={15} aria-hidden="true" />
+            <span>{loadFailed ? 'Could not load the text.' : snapshot.state === 'idle' ? 'Getting your practice text…' : 'Tap or click to start typing'}</span>
           </div>
         )}
       </div>
@@ -694,7 +638,7 @@ export default function TypingArea({
               ) : mode === 'lesson' ? (
                 <button
                   className="btn btn-primary btn-lg"
-                  onClick={() => initSession()}
+                  onClick={() => setAttempt((value) => value + 1)}
                   style={{ minWidth: '180px' }}
                 >
                   Retry Lesson
@@ -732,10 +676,13 @@ export default function TypingArea({
         </div>
       )}
 
-      {/* ── Restart hint ── */}
-      {snapshot.state !== 'idle' && !snapshot.isComplete && (
+      {allowRestart && !snapshot.isComplete && (snapshot.state !== 'idle' || loadFailed) && (
         <div className="restart-hint">
-          Press <kbd>Tab</kbd> to restart · <kbd>Esc</kbd> to reset
+          {finishWord && <p>Press <kbd>Space</kbd> to finish this passage.</p>}
+          <button type="button" className="btn btn-ghost" onClick={restart}>
+            <RotateCcw size={14} aria-hidden="true" />
+            {loadFailed ? 'Try again' : 'Restart'}
+          </button>
         </div>
       )}
 

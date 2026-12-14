@@ -11,6 +11,7 @@ import type { SessionSnapshot } from '@/engine/sessionTracker';
 interface TypingState {
   // Session snapshot (mirrors SessionTracker)
   snapshot: SessionSnapshot;
+  expectedKey: string | null;
   
   // UI state
   showResults: boolean;
@@ -18,6 +19,7 @@ interface TypingState {
 
   // Actions
   updateSnapshot: (snapshot: SessionSnapshot) => void;
+  setExpectedKey: (key: string | null) => void;
   setShowResults: (show: boolean) => void;
   setPaused: (paused: boolean) => void;
   resetUI: () => void;
@@ -55,15 +57,18 @@ const defaultSnapshot: SessionSnapshot = {
 
 export const useTypingStore = create<TypingState>((set) => ({
   snapshot: defaultSnapshot,
+  expectedKey: null,
   showResults: false,
   isPaused: false,
 
   updateSnapshot: (snapshot) => set({ snapshot }),
+  setExpectedKey: (key) => set((state) => state.expectedKey === key ? state : { expectedKey: key }),
   setShowResults: (showResults) => set({ showResults }),
   setPaused: (isPaused) => set({ isPaused }),
   resetUI: () =>
     set({
       snapshot: defaultSnapshot,
+      expectedKey: null,
       showResults: false,
       isPaused: false,
     }),

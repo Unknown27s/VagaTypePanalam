@@ -3,14 +3,80 @@
  */
 
 import { getDB } from './index';
-import type { Session, Language } from './schema';
+import type { Session, Language, SessionOverview, SessionTotals } from './schema';
+import { createDefaultProfile, profileFromOverview } from './profile';
+import { getLocalDateString } from '@/engine/statsCalculator';
+
+function emptyTotals(): SessionTotals {
+  return { count: 0, timeMs: 0, wpmSum: 0, accuracySum: 0 };
+}
+
+function addToTotals(totals: SessionTotals, session: Session): void {
+  totals.count++;
+  totals.timeMs += session.durationMs;
+  totals.wpmSum += session.wpm;
+  totals.accuracySum += session.accuracy;
+}
+
+export function addSessionToOverview(overview: SessionOverview, session: Session): void {
+  const day = getLocalDateString(new Date(session.endedAt));
+  const totals = overview.days[day] ??= emptyTotals();
+  addToTotals(totals, session);
+  addToTotals(overview, session);
+  overview.peak[session.language] = Math.max(overview.peak[session.language] ?? 0, session.wpm);
+  overview.lastSessionAt = Math.max(overview.lastSessionAt, session.endedAt);
+}
+
+export function buildSessionOverview(sessions: Session[]): SessionOverview {
+  const overview: SessionOverview = { ...emptyTotals(), days: {}, peak: {}, lastSessionAt: 0 };
+  for (const session of sessions) addSessionToOverview(overview, session);
+  return overview;
+}
+
+export function notifyTypingProgress(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('typing-progress-updated'));
+}
 
 /**
  * Save a completed session.
  */
 export async function saveSession(session: Session): Promise<void> {
   const db = await getDB();
-  await db.put('sessions', session);
+  const tx = db.transaction(['sessions', 'session-overview', 'user-profile'], 'readwrite');
+  const sessions = tx.objectStore('sessions');
+  const summaries = tx.objectStore('session-overview');
+  const profiles = tx.objectStore('user-profile');
+  if (await sessions.getKey(session.id) !== undefined) return;
+  const overview = await summaries.get('overview') ?? buildSessionOverview(await sessions.getAll());
+  const profile = await profiles.get('default') ?? createDefaultProfile();
+  addSessionToOverview(overview, session);
+  await Promise.all([
+    sessions.put({ ...session, synced: false, pendingSync: 1 }),
+    summaries.put(overview, 'overview'),
+    profiles.put(profileFromOverview(profile, overview)),
+    tx.done,
+  ]);
+  notifyTypingProgress();
+}
+
+export async function getPracticeSummary(language?: Language) {
+  const db = await getDB();
+  const tx = db.transaction(['sessions', 'session-overview'], 'readwrite');
+  const summaries = tx.objectStore('session-overview');
+  let overview = await summaries.get('overview');
+  if (!overview) {
+    overview = buildSessionOverview(await tx.objectStore('sessions').getAll());
+    await summaries.put(overview, 'overview');
+  }
+  await tx.done;
+  const today = overview.days[getLocalDateString(new Date())];
+  const aggregate = today ?? overview;
+  return {
+    wpm: aggregate.count ? Math.round(aggregate.wpmSum / aggregate.count) : null,
+    accuracy: aggregate.count ? aggregate.accuracySum / aggregate.count : null,
+    todayTimeMs: today?.timeMs ?? 0,
+    peakWpm: language ? overview.peak[language] ?? 0 : 0,
+  };
 }
 
 /**
@@ -62,18 +128,24 @@ export async function getSessionsByLanguage(
  * Get recent N sessions.
  */
 export async function getRecentSessions(n: number = 10): Promise<Session[]> {
-  const all = await getAllSessions();
-  return all.slice(0, n);
+  if (n <= 0) return [];
+  const db = await getDB();
+  const index = db.transaction('sessions').store.index('by-date');
+  const sessions: Session[] = [];
+  for (let cursor = await index.openCursor(null, 'prev'); cursor; cursor = await cursor.continue()) {
+    sessions.push(cursor.value);
+    if (sessions.length >= n) break;
+  }
+  return sessions;
 }
 
 /**
  * Get unsynced sessions (for background sync).
  */
-export async function getUnsyncedSessions(): Promise<Session[]> {
+export async function getUnsyncedSessions(limit: number): Promise<Session[]> {
   const db = await getDB();
-  // IDB boolean index workaround
-  const all = await db.getAll('sessions');
-  return all.filter((s) => !s.synced);
+  const sessions = await db.getAllFromIndex('sessions', 'by-pending-sync', 1, limit);
+  return sessions.map(({ pendingSync: _pendingSync, ...session }) => session);
 }
 
 /**
@@ -86,8 +158,7 @@ export async function markSessionsSynced(ids: string[]): Promise<void> {
   for (const id of ids) {
     const session = await store.get(id);
     if (session) {
-      session.synced = true;
-      await store.put(session);
+      await store.put({ ...session, synced: true, pendingSync: 0 });
     }
   }
   await tx.done;

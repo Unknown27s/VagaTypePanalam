@@ -2,6 +2,13 @@
 
 All notable changes to **VangaTypePanalam** will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **Instant, Monkeytype-style typing on the main page**: the home practice area no longer shows the "Tap or click to start typing" pill — it auto-focuses (desktop) as soon as the text is ready, pressing any key after losing focus refocuses and still registers that character, and the passage dims/blurs while unfocused. Lessons, tests, and races keep the previous click-to-focus pill.
+- **Smoother per-keystroke rendering**: the caret reuses cached letter positions instead of re-measuring the DOM every key, letters change colour instantly (removed the ineffective pop/shake animations on inline letters), line scrolling is snappier, and the virtual keyboard now memoizes individual keys so typing no longer re-renders the whole keyboard.
+
 ## [0.7.1] - 2026-10-11
 
 ### Added

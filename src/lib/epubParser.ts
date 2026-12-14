@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { normalizeBookQuotes } from './practiceBook';
 
 export interface EpubChapter {
   id: string;
@@ -38,18 +39,11 @@ function extractCleanText(htmlContent: string): string {
   // (e.g. &amp;quot; → should stay as &quot; text, not become ")
   text = text.replace(/&amp;/g, '\x00AMP\x00');
 
-  // Decode all other HTML entities
-  text = text
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#39;/g, "'")
+  // Preserve quote entities before stripping unsupported numeric entities.
+  text = normalizeBookQuotes(text)
     .replace(/&nbsp;/g, ' ')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
-    .replace(/&ldquo;/g, '"')
-    .replace(/&rdquo;/g, '"')
-    .replace(/&lsquo;/g, "'")
-    .replace(/&rsquo;/g, "'")
     .replace(/&mdash;/g, '—')
     .replace(/&ndash;/g, '–')
     .replace(/&hellip;/g, '...')

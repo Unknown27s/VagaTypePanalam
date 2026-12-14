@@ -2,9 +2,9 @@ import type { Metadata, Viewport } from "next";
 import TopHeader from "@/components/ui/TopHeader";
 import WelcomeModal from "@/components/ui/WelcomeModal";
 import Footer from "@/components/ui/Footer";
+import ServiceWorkerRegister from "@/components/ui/ServiceWorkerRegister";
 import { AuthProvider } from "@/components/providers/AuthProvider";
 import { Analytics } from "@vercel/analytics/react";
-import { auth } from "@/auth";
 import Script from "next/script";
 import "./globals.css";
 import "../styles/typing.css";
@@ -89,12 +89,11 @@ export const metadata: Metadata = {
 };
 
 
-export default async function RootLayout({
+export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const session = await auth();
   return (
     <html lang="en" data-theme="dark" data-scroll-behavior="smooth" suppressHydrationWarning>
       <head>
@@ -158,8 +157,9 @@ export default async function RootLayout({
           crossOrigin="anonymous"
           strategy="afterInteractive"
         />
-        <AuthProvider session={session}>
+        <AuthProvider>
           <div id="app-root">
+            <ServiceWorkerRegister />
             <TopHeader />
             <WelcomeModal />
             <div className="main-content">

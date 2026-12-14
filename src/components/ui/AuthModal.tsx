@@ -15,55 +15,64 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [pending, setPending] = useState<'creating' | 'signing-in' | null>(null);
   const [oauthLoading, setOauthLoading] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
+  const busy = pending !== null || oauthLoading !== null;
+  const pendingLabel = pending === 'creating' ? 'Creating your account…'
+    : pending === 'signing-in' ? 'Signing in…'
+      : oauthLoading ? `Opening ${oauthLoading === 'google' ? 'Google' : 'GitHub'}…` : '';
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setError('');
-    setLoading(true);
+    setPending(isLogin ? 'signing-in' : 'creating');
+    let created = false;
 
     try {
-      if (isLogin) {
-        const result = await signIn('credentials', {
-          email,
-          password,
-          redirect: false,
-        });
-
-        if (result?.error) {
-          setError('Invalid email or password');
-        } else {
-          onClose();
-        }
-      } else {
-        // Register flow
+      if (!isLogin) {
         const res = await fetch('/api/register', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, password, name }),
+          signal: AbortSignal.timeout(20_000),
         });
-
-        const data = await res.json();
-
         if (!res.ok) {
-          setError(data.error || 'Something went wrong');
-        } else {
-          // Auto login after registration
-          await signIn('credentials', {
-            email,
-            password,
-            redirect: false,
-          });
-          onClose();
+          const data = await res.json().catch(() => null);
+          setError(data?.error || 'Could not create your account. Please try again.');
+          return;
         }
+        created = true;
+        setPending('signing-in');
       }
+      const result = await signIn('credentials', { email, password, redirect: false });
+      if (!result || result.error || !result.ok) {
+        if (created) setIsLogin(true);
+        setError(created ? 'Your account was created. Please sign in to continue.' : 'Could not sign in. Check your email and password.');
+        return;
+      }
+      onClose();
     } catch {
-      setError('An unexpected error occurred');
+      if (created) setIsLogin(true);
+      setError(created ? 'Your account was created. Please sign in to continue.' : 'Could not connect. Please try again.');
     } finally {
-      setLoading(false);
+      setPending(null);
+    }
+  };
+
+  const handleOAuth = async (provider: 'google' | 'github') => {
+    if (busy) return;
+    setError('');
+    setOauthLoading(provider);
+    try {
+      await signIn(provider);
+    } catch {
+      setError('Could not open the sign-in page. Please try again.');
+    } finally {
+      setOauthLoading(null);
     }
   };
 
@@ -79,15 +88,19 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
           <p>{isLogin ? 'Sign in to sync your progress' : 'Join the Vanga typing community'}</p>
         </div>
 
-        {error && <div className="auth-error">{error}</div>}
+        {error && <div className="auth-error" role="alert">{error}</div>}
+        <span className="sr-only" role="status">{pendingLabel}</span>
 
-        <form className="auth-form" onSubmit={handleSubmit}>
+        <form className="auth-form" onSubmit={handleSubmit} aria-busy={pending !== null}>
           {!isLogin && (
             <div className="input-group">
               <User size={18} />
               <input
                 type="text"
                 placeholder="Display Name"
+                aria-label="Display name"
+                autoComplete="name"
+                disabled={busy}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
@@ -98,6 +111,9 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
             <input
               type="email"
               placeholder="Email address"
+              aria-label="Email address"
+              autoComplete="email"
+              disabled={busy}
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -108,15 +124,21 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
             <input
               type="password"
               placeholder="Password"
+              aria-label="Password"
+              autoComplete={isLogin ? 'current-password' : 'new-password'}
+              disabled={busy}
               required
-              minLength={6}
+              minLength={isLogin ? undefined : 8}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
 
-          <button className="submit-btn" type="submit" disabled={loading}>
-            {loading ? <Loader2 className="spin" size={20} /> : (isLogin ? 'Sign In' : 'Sign Up')}
+          <button className="submit-btn" type="submit" disabled={busy}>
+            {pending ? <>
+              <span className="spinner" aria-hidden="true"><Loader2 size={18} /></span>
+              {pendingLabel}
+            </> : (isLogin ? 'Sign In' : 'Sign Up')}
           </button>
         </form>
 
@@ -127,15 +149,12 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
         <div className="oauth-row">
           <button
             className="oauth-btn"
-            disabled={oauthLoading !== null}
-            onClick={() => {
-              setOauthLoading('google');
-              signIn('google');
-            }}
+            disabled={busy}
+            onClick={() => void handleOAuth('google')}
             aria-label="Continue with Google"
           >
             {oauthLoading === 'google' ? (
-              <Loader2 className="spin" size={20} />
+              <span className="spinner" aria-hidden="true"><Loader2 size={20} /></span>
             ) : (
               <svg width="20" height="20" viewBox="0 0 24 24">
                 <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
@@ -148,15 +167,12 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
 
           <button
             className="oauth-btn"
-            disabled={oauthLoading !== null}
-            onClick={() => {
-              setOauthLoading('github');
-              signIn('github');
-            }}
+            disabled={busy}
+            onClick={() => void handleOAuth('github')}
             aria-label="Continue with GitHub"
           >
             {oauthLoading === 'github' ? (
-              <Loader2 className="spin" size={20} />
+              <span className="spinner" aria-hidden="true"><Loader2 size={20} /></span>
             ) : (
               <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/>
@@ -168,12 +184,12 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
           {isLogin ? (
             <p>
               Don&apos;t have an account?{' '}
-              <button onClick={() => setIsLogin(false)}>Sign Up</button>
+              <button disabled={busy} onClick={() => { setError(''); setIsLogin(false); }}>Sign Up</button>
             </p>
           ) : (
             <p>
               Already have an account?{' '}
-              <button onClick={() => setIsLogin(true)}>Log In</button>
+              <button disabled={busy} onClick={() => { setError(''); setIsLogin(true); }}>Log In</button>
             </p>
           )}
         </div>
@@ -297,6 +313,8 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
           transition: all 0.2s;
           margin-top: var(--space-sm);
           display: flex;
+          min-height: 44px;
+          gap: 8px;
           align-items: center;
           justify-content: center;
         }
@@ -375,8 +393,10 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
           text-decoration: underline;
         }
 
-        .spin {
-          animation: spin 1s linear infinite;
+        .spinner {
+          display: inline-flex;
+          flex: none;
+          animation: spin 0.8s linear infinite;
         }
         .oauth-row {
           display: flex;

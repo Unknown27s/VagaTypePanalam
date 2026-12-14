@@ -985,6 +985,7 @@ export default function RacePage() {
               key={isMulti ? `mp-${mpRaceKey}` : raceKey}
               language={language}
               mode="lesson"
+              allowRestart={false}
               customText={isMulti ? mpText : raceText}
               onComplete={handleComplete}
             />

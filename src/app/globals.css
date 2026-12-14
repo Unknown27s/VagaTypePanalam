@@ -47,7 +47,7 @@
   /* Text Colors */
   --text-primary: #e7e5e5;
   --text-secondary: #9c9ea1;
-  --text-muted: #6b6d70;
+  --text-muted: #878a90;
   --text-disabled: #3e3f42;
 
   /* Typing-specific Colors */
@@ -55,7 +55,7 @@
   --typing-error: #f87171;
   --typing-error-bg: rgba(248, 113, 113, 0.12);
   --typing-current: #e7e5e5;
-  --typing-upcoming: #4a4b4e;
+  --typing-upcoming: #92959d;
   --typing-cursor: #818cf8;
 
   /* Keyboard Colors */
@@ -95,7 +95,7 @@
   /* Typography */
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-tamil: 'Noto Sans Tamil', 'Inter', sans-serif;
-  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Noto Sans Tamil', monospace;
 
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
@@ -157,14 +157,14 @@
 
   --text-primary: #1a1a1a;
   --text-secondary: #5a5c5f;
-  --text-muted: #9a9c9f;
+  --text-muted: #646770;
   --text-disabled: #c5c7ca;
 
   --typing-correct: #1a1a1a;
   --typing-error: #dc2626;
   --typing-error-bg: rgba(220, 38, 38, 0.08);
   --typing-current: #1a1a1a;
-  --typing-upcoming: #c0c2c5;
+  --typing-upcoming: #606570;
   --typing-cursor: #6366f1;
 
   --key-bg: #e8e8e8;

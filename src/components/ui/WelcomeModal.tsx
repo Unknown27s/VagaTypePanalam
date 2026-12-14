@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { X, Keyboard, WifiOff, TrendingUp, Heart, LogIn, Sun, Moon, Loader2 } from 'lucide-react';
 import { useUIStore } from '@/store/uiStore';
 import { useSession, signIn } from 'next-auth/react';
@@ -11,6 +11,8 @@ export default function WelcomeModal() {
   const [isOpen, setIsOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [signInError, setSignInError] = useState(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const { theme, setTheme } = useUIStore();
   const { status } = useSession();
 
@@ -19,21 +21,40 @@ export default function WelcomeModal() {
   }, []);
 
   useEffect(() => {
-    if (mounted && status === 'unauthenticated') {
-      setIsOpen(true);
+    if (mounted && status === 'unauthenticated' && window.location.pathname === '/'
+      && navigator.onLine) {
+      try {
+        if (localStorage.getItem('vanga-welcome-dismissed') !== 'true') setIsOpen(true);
+      } catch { /* Practice can still start if local storage is blocked. */ }
     }
   }, [mounted, status]);
 
-  const handleClose = () => setIsOpen(false);
+  const handleClose = () => {
+    dialogRef.current?.close();
+    try { localStorage.setItem('vanga-welcome-dismissed', 'true'); } catch { /* optional preference */ }
+    setIsOpen(false);
+  };
+
+  useEffect(() => {
+    if (isOpen) dialogRef.current?.showModal();
+  }, [isOpen]);
 
   const handleSignInClick = () => {
     setAuthModalOpen(true);
     handleClose();
   };
 
-  const handleGoogleSignIn = () => {
+  const startPractice = () => {
+    handleClose();
+    document.querySelector<HTMLInputElement>('[data-typing-input]')?.focus();
+  };
+
+  const handleGoogleSignIn = async () => {
     setSigningIn(true);
-    signIn('google');
+    setSignInError(false);
+    try { await signIn('google'); }
+    catch { setSignInError(true); }
+    finally { setSigningIn(false); }
   };
 
   const features = [
@@ -55,8 +76,9 @@ export default function WelcomeModal() {
 
   return (
     <>
-      <div className="overlay" onClick={handleClose}>
-        <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <dialog className="modal" ref={dialogRef} aria-labelledby="welcome-title"
+        onCancel={(e) => { e.preventDefault(); handleClose(); }}
+        onClick={(e) => { if (e.target === e.currentTarget) handleClose(); }}>
 
           {/* ── LEFT PANEL ── */}
           <div className="left-panel">
@@ -84,7 +106,7 @@ export default function WelcomeModal() {
             </button>
 
             <div className="top-row">
-              <h3 className="right-title">Get started</h3>
+              <h3 className="right-title" id="welcome-title">Get started</h3>
               <div className="theme-toggle" role="group" aria-label="Theme">
                 <button
                   className={`theme-btn ${theme === 'light' ? 'active-light' : ''}`}
@@ -109,10 +131,15 @@ export default function WelcomeModal() {
 
             <div className="action-group">
 
+              <button className="practice-btn" autoFocus onClick={startPractice}>
+                <Keyboard size={15} />
+                Start practicing now
+              </button>
+
               {/* Google */}
-              <button className="action-btn google-btn" onClick={handleGoogleSignIn} disabled={signingIn}>
+              <button className="action-btn google-btn" onClick={() => void handleGoogleSignIn()} disabled={signingIn}>
                 {signingIn ? (
-                  <Loader2 className="spin" size={15} />
+                  <span className="spin" aria-hidden="true"><Loader2 size={15} /></span>
                 ) : (
                   <svg width="15" height="15" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
                     <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
@@ -146,42 +173,39 @@ export default function WelcomeModal() {
               </a>
             </div>
 
-            <div className="divider" />
-
-            <button className="practice-btn" onClick={handleClose}>
-              <Keyboard size={15} />
-              Start practicing now
-            </button>
+            {signInError && <p className="footnote" role="alert">Could not open Google sign-in. Please try again.</p>}
             <p className="footnote">No account needed. Progress saves locally.</p>
           </div>
 
-        </div>
-      </div>
+      </dialog>
 
       <style jsx>{`
-        .overlay {
-          position: fixed;
-          inset: 0;
+        .modal::backdrop {
           background: var(--overlay-scrim);
           backdrop-filter: blur(10px);
-          z-index: 2000;
-          display: flex;
-          align-items: center;
-          justify-content: center;
           animation: fadeIn 0.25s ease;
         }
 
         .modal {
+          position: fixed;
+          inset: 0;
+          margin: auto;
           display: grid;
           grid-template-columns: 1fr 1fr;
-          width: 100%;
+          width: calc(100% - 2rem);
           max-width: 740px;
+          max-height: calc(100dvh - 2rem);
+          padding: 0;
+          background: var(--bg-surface);
+          color: var(--text-primary);
           border-radius: 14px;
-          overflow: hidden;
+          overflow: auto;
           border: 1px solid var(--border-default);
           box-shadow: var(--shadow-lg);
           animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
         }
+
+        .modal:not([open]) { display: none; }
 
         /* ── LEFT ── */
         .left-panel {
@@ -420,12 +444,6 @@ export default function WelcomeModal() {
           color: #ffffff;
         }
 
-        .divider {
-          height: 1px;
-          background: var(--border-subtle);
-          margin-bottom: 1.25rem;
-        }
-
         .practice-btn {
           width: 100%;
           padding: 11px 16px;
@@ -461,7 +479,13 @@ export default function WelcomeModal() {
         }
 
         .spin {
+          display: inline-flex;
           animation: spin 1s linear infinite;
+        }
+
+        .action-btn:focus-visible, .practice-btn:focus-visible {
+          outline: 2px solid var(--color-primary-light);
+          outline-offset: 3px;
         }
 
         @keyframes spin {
@@ -486,11 +510,14 @@ export default function WelcomeModal() {
             border-radius: 14px;
           }
           .left-panel {
+            grid-row: 2;
             border-right: none;
-            border-bottom: 1px solid var(--border-subtle);
-            padding: 1.75rem 1.5rem;
+            border-top: 1px solid var(--border-subtle);
+            padding: 1rem 1.5rem;
           }
+          .features { display: none; }
           .right-panel {
+            grid-row: 1;
             padding: 1.75rem 1.5rem;
           }
         }

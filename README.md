@@ -8,13 +8,13 @@ A **free, adaptive, offline-first** typing practice web app inspired by [Keybr](
 
 - **🎯 Adaptive Engine** — Tracks accuracy, speed, and delay per key. Identifies weak keys and generates targeted practice text.
 - **🌐 3 Languages** — English (QWERTY), Tamil (Tamil99 Unicode), and Tanglish (romanized Tamil).
-- **📴 Works Offline** — All data stored in IndexedDB. No account needed. Works without internet.
+- **📴 Works Offline** — Progress is saved on your device. After an online visit, cached practice pages can reopen offline. Open Weekly Book once online to download the passage text.
 - **🎓 30 Progressive Lessons** — Start with two keys (F & J) and build up to full-speed typing with guided finger placement.
 - **🔄 Cloud Synchronization** — Sign in with Email/Password or GitHub to back up progress and sync across devices.
 - **🔐 JWT Authentication** — Auth.js (NextAuth v5) with JWT sessions and credentials-based login.
 - **📊 Detailed Stats** — WPM, accuracy, per-key confidence heatmap, and session history.
 - **⌨️ Virtual Keyboard** — Color-coded finger guides, key highlighting, and press feedback.
-- **⚡ Ultra Fast** — Zero polling, event-driven. Under 16ms keystroke-to-screen latency.
+- **⚡ Responsive Typing** — Keystrokes update the active word immediately; practice analytics refresh less frequently.
 - **📱 Mobile Friendly** — Responsive design with hidden input for virtual keyboards.
 
 ## 🛠 Tech Stack
@@ -29,7 +29,7 @@ A **free, adaptive, offline-first** typing practice web app inspired by [Keybr](
 | Storage | IndexedDB via `idb` |
 | Styling | Vanilla CSS (custom properties) |
 | Fonts | Inter + Noto Sans Tamil + JetBrains Mono |
-| PWA | manifest.json (Serwist planned for Phase 2) |
+| PWA | Manifest and service worker for offline practice |
 
 ## 🚀 Getting Started
 
@@ -131,9 +131,9 @@ src/
 
 ### Offline-First Hybrid
 - All core typing logic runs **entirely client-side** for zero-latency.
-- **Cloud Sync Layer**: Optional background syncing to Neon PostgreSQL.
+- **Cloud Sync Layer**: Optional background backup and restore. New sessions and changed progress are sent in batches, and history from different devices is merged.
 - IndexedDB stores: user-profile, key-stats, sessions, lesson-progress
-- Service Worker caching planned for Phase 2
+- A service worker caches visited public practice pages and their assets.
 
 ### Authentication
 - Auth provider: Auth.js (NextAuth v5)
@@ -151,11 +151,9 @@ src/
 5. IndexedDB writes are **debounced** (2-second batch flush)
 
 ### Performance
-- Zero polling — all updates are event-driven
-- WPM calculated on-demand, not via timers
-- `requestAnimationFrame` throttled to 4fps for display updates
-- DOM updates via CSS class toggles, not React re-renders
-- Page Visibility API pauses everything when tab is hidden
+- Typing feedback renders immediately, reusing the completed and upcoming word content.
+- Practice analytics and the live WPM display update at most four times a second during typing.
+- Practice summaries use local aggregates instead of rereading the complete session history.
 
 ## 🎨 UI Customization Guide
 

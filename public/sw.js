@@ -1,97 +1,92 @@
-/*
- * VangaTypePanalam service worker
- *
- * Strategy (deliberately conservative):
- *  - Navigations: network-first, fall back to last-good cached page when offline.
- *  - Immutable static assets: stale-while-revalidate (cache-first + background refresh).
- *  - /api/* : never intercepted — sync/auth must always hit the server.
- */
+const VERSION = 'vanga-offline-v3';
+const PAGES = `${VERSION}-pages`;
+const ASSETS = `${VERSION}-assets`;
+const MAX_PAGES = 24;
+const MAX_ASSETS = 200;
 
-const CACHE_VERSION = 'vanga-v2';
-const PAGE_CACHE = `${CACHE_VERSION}-pages`;
-const ASSET_CACHE = `${CACHE_VERSION}-assets`;
+function isPublicPage(path) {
+  return /^\/(?:test|race|stats|lessons(?:\/[\w-]+)?|tamil-typing-test-30-wpm|tnpsc-typing-test)?\/?$/.test(path);
+}
 
-const MAX_PAGES = 20;
+function isPublicAsset(path) {
+  return /^\/(?:_next\/static|icons|badges|logo-theme|data)\//.test(path);
+}
 
-const ASSET_PATTERNS = [
-  /\/_next\/static\//,
-  /\/icons\//,
-  /\/badges\//,
-  /\/logo-theme\//,
-  /\/data\//,
-];
-
-self.addEventListener('install', (event) => {
-  event.waitUntil(self.skipWaiting());
+self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()));
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => /^(vanga-offline-|vanga-v\d+-)/.test(key)
+      && key !== PAGES && key !== ASSETS).map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    (async () => {
-      const names = await caches.keys();
-      await Promise.all(
-        names.filter((n) => !n.startsWith(CACHE_VERSION)).map((n) => caches.delete(n))
-      );
-      await self.clients.claim();
-    })()
-  );
+async function remember(cache, key, response, limit) {
+  await cache.put(key, response);
+  const entries = await cache.keys();
+  await Promise.all(entries.slice(0, Math.max(0, entries.length - limit)).map((entry) => cache.delete(entry)));
+}
+
+self.addEventListener('message', (event) => {
+  const message = event.data;
+  if (message?.type === 'CACHE_PUBLIC_PAGE') {
+    event.waitUntil((async () => {
+      const url = new URL(message.url, self.location.origin);
+      if (url.origin !== self.location.origin || !isPublicPage(url.pathname)) return;
+      const cache = await caches.open(PAGES);
+      if (await cache.match(url.pathname)) return;
+      const response = await fetch(url.pathname, { credentials: 'omit' });
+      if (response.ok && !response.redirected && response.headers.get('content-type')?.includes('text/html')) {
+        await remember(cache, url.pathname, response, MAX_PAGES);
+      }
+    })().catch(() => {}));
+  }
+  if (message?.type === 'CACHE_PUBLIC_ASSETS' && Array.isArray(message.urls)) {
+    event.waitUntil((async () => {
+      const cache = await caches.open(ASSETS);
+      await Promise.allSettled([...new Set(message.urls.slice(0, MAX_ASSETS))].map(async (value) => {
+        const url = new URL(value, self.location.origin);
+        if (url.origin !== self.location.origin || !isPublicAsset(url.pathname) || await cache.match(url.href)) return;
+        const response = await fetch(url.href);
+        if (response.ok && !response.redirected) await remember(cache, url.href, response, MAX_ASSETS);
+      }));
+    })().catch(() => {}));
+  }
 });
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-
-  if (request.method !== 'GET') return;
-
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
 
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      (async () => {
-        try {
-          const fresh = await fetch(request);
-          if (fresh.ok) {
-            const cache = await caches.open(PAGE_CACHE);
-            cache.put(request, fresh.clone());
-            trimCache(PAGE_CACHE, MAX_PAGES);
-          }
-          return fresh;
-        } catch {
-          const cached = await caches.match(request);
-          if (cached) return cached;
-          return new Response(
-            '<h1>You are offline</h1><p>Reconnect to load this page. Your typing progress is saved locally.</p>',
-            { status: 503, headers: { 'Content-Type': 'text/html' } }
-          );
-        }
-      })()
-    );
-    return;
-  }
-
-  if (ASSET_PATTERNS.some((p) => p.test(url.pathname))) {
-    event.respondWith(
-      (async () => {
-        const cache = await caches.open(ASSET_CACHE);
-        const cached = await cache.match(request);
-        const refresh = fetch(request)
-          .then((res) => {
-            if (res.ok) cache.put(request, res.clone());
-            return res;
-          })
-          .catch(() => undefined);
-        return cached || (await refresh) || Response.error();
-      })()
-    );
+  if (request.mode === 'navigate' && isPublicPage(url.pathname)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(PAGES);
+      let response;
+      try {
+        response = await fetch(request);
+      } catch {
+        return await cache.match(url.pathname) ?? new Response(
+          '<!doctype html><meta name="viewport" content="width=device-width"><title>Offline</title><h1>You are offline</h1><p>Reconnect to open this page for the first time.</p><a href="/">Back to Practice</a>',
+          { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+        );
+      }
+      if (response.ok && !response.redirected && response.headers.get('content-type')?.includes('text/html')) {
+        event.waitUntil(remember(cache, url.pathname, response.clone(), MAX_PAGES).catch(() => {}));
+      }
+      return response;
+    })());
+  } else if (isPublicAsset(url.pathname)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(ASSETS);
+      const cached = await cache.match(request);
+      if (cached) return cached;
+      const response = await fetch(request);
+      if (response.ok && !response.redirected) {
+        event.waitUntil(remember(cache, request, response.clone(), MAX_ASSETS).catch(() => {}));
+      }
+      return response;
+    })());
   }
 });
-
-async function trimCache(cacheName, maxEntries) {
-  const cache = await caches.open(cacheName);
-  const keys = await cache.keys();
-  if (keys.length <= maxEntries) return;
-  for (let i = 0; i < keys.length - maxEntries; i++) {
-    await cache.delete(keys[i]);
-  }
-}

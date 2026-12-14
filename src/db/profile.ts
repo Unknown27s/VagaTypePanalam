@@ -3,7 +3,7 @@
  */
 
 import { getDB } from './index';
-import type { UserProfile, Language, KeyboardLayout, Theme } from './schema';
+import type { UserProfile, Language, KeyboardLayout, Theme, SessionOverview } from './schema';
 import { getLocalDateString } from '@/engine/statsCalculator';
 
 const DEFAULT_PROFILE_ID = 'default';
@@ -17,11 +17,13 @@ const DEFAULT_PROFILE_ID = 'default';
  */
 export async function getProfile(): Promise<UserProfile> {
   const db = await getDB();
-  const profile = await db.get('user-profile', DEFAULT_PROFILE_ID);
+  const tx = db.transaction('user-profile', 'readwrite');
+  const profile = await tx.store.get(DEFAULT_PROFILE_ID);
   if (profile) return profile;
 
   const defaultProfile = createDefaultProfile();
-  await db.put('user-profile', defaultProfile);
+  await tx.store.put(defaultProfile);
+  await tx.done;
   return defaultProfile;
 }
 
@@ -33,54 +35,6 @@ export async function updateProfile(
 ): Promise<UserProfile> {
   const current = await getProfile();
   return _applyAndSave(current, updates);
-}
-
-/**
- * Record a completed session in the profile stats.
- */
-export async function recordSessionInProfile(
-  durationMs: number,
-  wpm: number
-): Promise<void> {
-  // Single DB read — reuse the fetched profile directly
-  const profile = await getProfile();
-
-  const today = getLocalDateString(new Date());
-  const yesterday = getPreviousDay(today);
-
-  const newCurrentStreak =
-    profile.lastActiveDay === today
-      ? profile.currentStreak                  // already counted today
-      : profile.lastActiveDay === yesterday
-        ? profile.currentStreak + 1            // extend streak
-        : 1;                                   // streak broken
-
-  const newTotalSessions = profile.totalSessions + 1;
-  const newTotalTimeMs = profile.totalTimeMs + durationMs;
-  const newBestWpm = Math.max(profile.bestWpm, wpm);
-  const newTotalMinutes = newTotalTimeMs / 60000;
-
-  // Level curve is intentionally steep: ~5h of typing, 100 sessions,
-  // or 50 WPM of best speed per level point.
-  const rawLevel = 1
-    + Math.floor(newTotalMinutes / 300)
-    + Math.floor(newTotalSessions / 100)
-    + Math.floor(newBestWpm / 50);
-
-  await _applyAndSave(profile, {
-    totalSessions: newTotalSessions,
-    totalTimeMs: newTotalTimeMs,
-    lastSessionAt: Date.now(),
-    bestWpm: newBestWpm,
-    currentStreak: newCurrentStreak,
-    longestStreak: Math.max(profile.longestStreak, newCurrentStreak),
-    lastActiveDay: today,
-    currentLevel: Math.min(rawLevel, 30),
-    dailyActivity: {
-      ...profile.dailyActivity,
-      [today]: (profile.dailyActivity[today] ?? 0) + durationMs,
-    },
-  });
 }
 
 /**
@@ -148,15 +102,14 @@ async function _applyAndSave(
 
 /**
  * Returns the ISO date string for the day before a given YYYY-MM-DD string.
- * Avoids creating a second `new Date()` in `recordSessionInProfile`.
  */
 function getPreviousDay(dateStr: string): string {
-  const d = new Date(dateStr);
+  const d = new Date(`${dateStr}T12:00:00`);
   d.setDate(d.getDate() - 1);
   return getLocalDateString(d);
 }
 
-function createDefaultProfile(): UserProfile {
+export function createDefaultProfile(): UserProfile {
   return {
     id: DEFAULT_PROFILE_ID,
     displayName: 'Typist',
@@ -174,5 +127,31 @@ function createDefaultProfile(): UserProfile {
     longestStreak: 0,
     lastActiveDay: '',
     dailyActivity: {},
+  };
+}
+
+export function profileFromOverview(profile: UserProfile, overview: SessionOverview): UserProfile {
+  const dailyActivity = { ...profile.dailyActivity };
+  for (const [day, totals] of Object.entries(overview.days)) {
+    dailyActivity[day] = Math.max(dailyActivity[day] ?? 0, totals.timeMs);
+  }
+  const days = Object.keys(dailyActivity).filter((day) => dailyActivity[day] > 0).sort();
+  let tail = 0;
+  let longestStreak = profile.longestStreak;
+  for (let index = 0; index < days.length; index++) {
+    tail = days[index - 1] === getPreviousDay(days[index]) ? tail + 1 : 1;
+    longestStreak = Math.max(longestStreak, tail);
+  }
+  const totalSessions = Math.max(profile.totalSessions, overview.count);
+  const totalTimeMs = Math.max(profile.totalTimeMs, overview.timeMs);
+  const bestWpm = Math.max(profile.bestWpm, ...Object.values(overview.peak));
+  const level = 1 + Math.floor(totalTimeMs / (300 * 60_000)) + Math.floor(totalSessions / 100)
+    + Math.floor(bestWpm / 50);
+  return {
+    ...profile, dailyActivity, totalSessions, totalTimeMs, bestWpm, longestStreak,
+    lastSessionAt: Math.max(profile.lastSessionAt, overview.lastSessionAt),
+    currentLevel: Math.max(profile.currentLevel, Math.min(level, 30)),
+    currentStreak: days.length ? tail : profile.currentStreak,
+    lastActiveDay: days.at(-1) ?? profile.lastActiveDay,
   };
 }

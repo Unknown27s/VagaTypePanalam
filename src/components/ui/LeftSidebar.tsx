@@ -10,10 +10,9 @@
  */
 
 import { useEffect, useState } from 'react';
-import { getSessionsSince, getAllSessions } from '@/db/sessions';
+import { getPracticeSummary } from '@/db/sessions';
 import { getKeyStatsByLanguage } from '@/db/keyStats';
 import { getProfile } from '@/db/profile';
-import { useTypingStore } from '@/store/typingStore';
 import type { Language, KeyStat } from '@/db/schema';
 import { Flame, Zap, Shield } from 'lucide-react';
 import { useSession } from 'next-auth/react';
@@ -26,54 +25,39 @@ interface LeftSidebarProps {
 
 export default function LeftSidebar({ language }: LeftSidebarProps) {
   const { data: session } = useSession();
-  const [todayWords, setTodayWords] = useState(0);
+  const [todayTimeMs, setTodayTimeMs] = useState(0);
   const [streak, setStreak] = useState(0);
   const [peakSpeed, setPeakSpeed] = useState(0);
   const [criticalKeys, setCriticalKeys] = useState<KeyStat[]>([]);
-  const snapshot = useTypingStore((s) => s.snapshot);
-
-
-  async function loadStats() {
-    try {
-      const startOfDay = new Date();
-      startOfDay.setHours(0, 0, 0, 0);
-
-      const [todaySessions, allSessions, keyStats, profile] = await Promise.all([
-        getSessionsSince(startOfDay.getTime()),
-        getAllSessions(),
-        getKeyStatsByLanguage(language),
-        getProfile(),
-      ]);
-
-      // Today's word count
-      const words = Math.round(todaySessions.reduce((sum, s) => sum + (s.totalChars / 5), 0));
-      setTodayWords(words);
-
-      // Streak
-      setStreak(profile.currentStreak);
-
-      // Peak speed (all time for current language)
-      const langSessions = allSessions.filter((s) => s.language === language);
-      const peak = langSessions.reduce((max, s) => Math.max(max, s.wpm), 0);
-      setPeakSpeed(peak);
-
-      // Critical keys — lowest confidence, min 3 samples
-      const weak = keyStats
-        .filter((k) => k.totalAttempts >= 3)
-        .sort((a, b) => a.confidence - b.confidence)
-        .slice(0, 3);
-      setCriticalKeys(weak);
-    } catch {
-      // Ignore IDB SSR errors
-    }
-  }
-
   useEffect(() => {
-    loadStats();
-  }, [language, snapshot?.segmentsCompleted]);
+    let cancelled = false;
+    async function loadStats() {
+      try {
+        const [summary, keyStats, profile] = await Promise.all([
+          getPracticeSummary(language), getKeyStatsByLanguage(language), getProfile(),
+        ]);
+        if (cancelled) return;
+        setTodayTimeMs(summary.todayTimeMs);
+        setStreak(profile.currentStreak);
+        setPeakSpeed(summary.peakWpm);
+        setCriticalKeys(keyStats
+          .filter((stat) => Array.from(stat.char).length === 1 && stat.totalAttempts >= 3)
+          .sort((a, b) => a.confidence - b.confidence)
+          .slice(0, 3));
+      } catch { /* Practice is still available without a summary. */ }
+    }
+    void loadStats();
+    window.addEventListener('typing-progress-updated', loadStats);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('typing-progress-updated', loadStats);
+    };
+  }, [language]);
 
-  const targetWords = 2000;
-  const progressPct = Math.min((todayWords / targetWords) * 100, 100);
+  const targetMs = 120_000;
+  const progressPct = Math.min((todayTimeMs / targetMs) * 100, 100);
+  const seconds = Math.floor(todayTimeMs / 1000);
+  const practiceTime = `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 
   return (
     <aside className="left-sidebar">
@@ -82,10 +66,11 @@ export default function LeftSidebar({ language }: LeftSidebarProps) {
         <h3 className="card-label">Daily Progress</h3>
         <div className="progress-section">
           <div className="progress-header">
-            <span className="progress-target">Target: {targetWords.toLocaleString()} words</span>
-            <span className="progress-value">{todayWords.toLocaleString()}</span>
+            <span className="progress-target">Goal: 2 minutes</span>
+            <span className="progress-value">{practiceTime}</span>
           </div>
-          <div className="progress-track">
+          <div className="progress-track" role="progressbar" aria-label="Daily practice goal"
+            aria-valuenow={Math.round(progressPct)} aria-valuetext={`${practiceTime} of 2 minutes`}>
             <div
               className="progress-fill"
               style={{ width: `${progressPct}%` }}
@@ -105,7 +90,7 @@ export default function LeftSidebar({ language }: LeftSidebarProps) {
             <span className="mini-label">Peak Speed</span>
             <span className="mini-value">
               <Zap size={16} />
-              {peakSpeed} <small>wpm</small>
+              {peakSpeed || '—'} {peakSpeed > 0 && <small>wpm</small>}
             </span>
           </div>
         </div>
@@ -116,11 +101,14 @@ export default function LeftSidebar({ language }: LeftSidebarProps) {
         <h3 className="card-label">Critical Keys</h3>
         <div className="critical-keys">
           {criticalKeys.length === 0 ? (
-            <p className="empty-hint">Start typing to see weak keys</p>
+            <div className="empty-hint">
+              <p>Start typing to see which keys need practice.</p>
+              <Link href="/lessons">New to typing? Start a lesson</Link>
+            </div>
           ) : (
             criticalKeys.map((ks) => {
-              const accPct = Math.round(ks.confidence * 100);
-              const isLow = accPct < 70;
+              const confidence = Math.round(ks.confidence * 100);
+              const isLow = confidence < 70;
               return (
                 <div key={ks.char} className="key-row">
                   <div className={`key-badge-box ${isLow ? 'low' : ''}`}>
@@ -128,13 +116,13 @@ export default function LeftSidebar({ language }: LeftSidebarProps) {
                   </div>
                   <div className="key-info">
                     <div className="key-info-header">
-                      <span>ACCURACY</span>
-                      <span>{accPct}%</span>
+                      <span>CONFIDENCE</span>
+                      <span>{confidence}%</span>
                     </div>
                     <div className="key-bar-track">
                       <div
                         className={`key-bar-fill ${isLow ? 'low' : ''}`}
-                        style={{ width: `${accPct}%` }}
+                        style={{ width: `${confidence}%` }}
                       />
                     </div>
                   </div>
@@ -146,7 +134,7 @@ export default function LeftSidebar({ language }: LeftSidebarProps) {
       </div>
 
       {/* ── Admin Control Center Quick Link ── */}
-      {session?.user && (session.user as any).role === 'ADMIN' && (
+      {session?.user?.role === 'ADMIN' && (
         <div className="sidebar-card admin-quick-access">
           <h3 className="card-label">Admin Controls</h3>
           <Link href="/admin" className="btn btn-primary admin-btn">

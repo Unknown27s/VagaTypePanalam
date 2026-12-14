@@ -47,7 +47,9 @@ export async function recordLessonAttempt(
   targetWpm: number = 15,
   targetAccuracy: number = 0.9
 ): Promise<LessonProgress> {
-  const existing = await getLessonProgress(lessonId);
+  const db = await getDB();
+  const tx = db.transaction('lesson-progress', 'readwrite');
+  const existing = await tx.store.get(lessonId);
 
   // A lesson is "completed" if it meets the target WPM and accuracy once.
   const isPassedNow = wpm >= targetWpm && accuracy >= targetAccuracy;
@@ -72,7 +74,8 @@ export async function recordLessonAttempt(
         lastAttemptAt: Date.now(),
       };
 
-  await saveLessonProgress(progress);
+  await tx.store.put(progress);
+  await tx.done;
   return progress;
 }
 

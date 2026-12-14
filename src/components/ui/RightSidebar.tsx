@@ -15,6 +15,7 @@ import { Trophy, Activity } from 'lucide-react';
 export default function RightSidebar() {
   const snapshot = useTypingStore((s) => s.snapshot);
 
+  const hasData = snapshot.totalKeystrokes > 0;
   const consistency = snapshot ? Math.round(snapshot.consistency * 100) : 0;
   const burstHistory = snapshot?.burstHistory ?? [];
   const errorRate = snapshot && snapshot.totalKeystrokes > 0
@@ -47,7 +48,7 @@ export default function RightSidebar() {
         <div className="analytics-block">
           <div className="analytics-header">
             <span>CONSISTENCY</span>
-            <span className="analytics-value">{consistency}%</span>
+            <span className="analytics-value">{burstHistory.length > 1 ? `${consistency}%` : '—'}</span>
           </div>
           <div className="burst-chart">
             {chartBars.length > 0 ? (
@@ -65,15 +66,7 @@ export default function RightSidebar() {
                   />
                 );
               })
-            ) : (
-              Array.from({ length: 10 }).map((_, i) => (
-                <div
-                  key={i}
-                  className="burst-bar empty"
-                  style={{ height: `${20 + i * 8}%`, opacity: 0.08 }}
-                />
-              ))
-            )}
+            ) : <span className="analytics-empty">Type a few words to see your pace.</span>}
           </div>
         </div>
 
@@ -81,15 +74,15 @@ export default function RightSidebar() {
         <div className="stat-rows">
           <div className="stat-row">
             <span className="stat-label">Key Latency</span>
-            <span className="stat-value-mono">{avgLatency}ms</span>
+            <span className="stat-value-mono">{hasData ? `${avgLatency}ms` : '—'}</span>
           </div>
           <div className="stat-row">
             <span className="stat-label">Error Rate</span>
-            <span className="stat-value-mono">{errorRate}%</span>
+            <span className="stat-value-mono">{hasData ? `${errorRate}%` : '—'}</span>
           </div>
           <div className="stat-row">
             <span className="stat-label">Burst Speed</span>
-            <span className="stat-value-mono accent">{burstSpeed}wpm</span>
+            <span className="stat-value-mono accent">{burstHistory.length ? `${burstSpeed}wpm` : '—'}</span>
           </div>
         </div>
       </div>
@@ -167,8 +160,10 @@ export default function RightSidebar() {
           transition: height 0.3s ease;
         }
 
-        .burst-bar.empty {
-          background: var(--color-primary);
+        .analytics-empty {
+          align-self: center;
+          color: var(--text-muted);
+          font-size: var(--text-xs);
         }
 
         /* ── Stat Rows ── */

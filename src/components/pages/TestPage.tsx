@@ -64,54 +64,57 @@ function AnimatedWpm({ target }: { target: number }) {
 
 export default function TestPage({ showTitle = true }: { showTitle?: boolean }) {
   const { language } = useUIStore();
-  const { snapshot } = useTypingStore();
+  const snapshot = useTypingStore((s) => s.snapshot);
   const [selectedDuration, setSelectedDuration] = useState<Duration>(60);
   const [secondsLeft, setSecondsLeft] = useState<number>(selectedDuration);
   const [running, setRunning] = useState(false);
+  const [runLanguage, setRunLanguage] = useState(language);
   const [result, setResult] = useState<Session | null>(null);
   const [key, setKey] = useState(0);
   const [phaseVisible, setPhaseVisible] = useState(true);
   const [copied, setCopied] = useState(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const phaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const triggeredRef = useRef(false);
+  const restartingRef = useRef(false);
 
   const startCountdown = useCallback(() => {
-    if (running) return;
     setRunning(true);
     setSecondsLeft(selectedDuration);
+    const deadline = performance.now() + selectedDuration * 1000;
     intervalRef.current = setInterval(() => {
-      setSecondsLeft((s) => {
-        if (s <= 1) {
-          clearInterval(intervalRef.current!);
-          return 0;
-        }
-        return s - 1;
-      });
-    }, 1000);
-  }, [running, selectedDuration]);
+      const remaining = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+      setSecondsLeft(remaining);
+      if (remaining === 0 && intervalRef.current) clearInterval(intervalRef.current);
+    }, 200);
+  }, [selectedDuration]);
 
   useEffect(() => {
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current);
+      if (phaseTimerRef.current) clearTimeout(phaseTimerRef.current);
     };
   }, []);
 
   const swapPhase = (mutate: () => void) => {
     setPhaseVisible(false);
-    setTimeout(() => {
+    if (phaseTimerRef.current) clearTimeout(phaseTimerRef.current);
+    phaseTimerRef.current = setTimeout(() => {
       mutate();
       setPhaseVisible(true);
     }, 140);
   };
 
   const handleRestart = () => {
+    restartingRef.current = true;
+    if (intervalRef.current) clearInterval(intervalRef.current);
     swapPhase(() => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
       triggeredRef.current = false;
       setRunning(false);
       setResult(null);
       setSecondsLeft(selectedDuration);
       setKey((k) => k + 1);
+      restartingRef.current = false;
     });
   };
 
@@ -129,13 +132,15 @@ export default function TestPage({ showTitle = true }: { showTitle?: boolean }) 
   };
 
   const handleFirstKey = () => {
-    if (!triggeredRef.current) {
+    if (!triggeredRef.current && !restartingRef.current) {
       triggeredRef.current = true;
+      setRunLanguage(language);
       startCountdown();
     }
   };
 
   const handleComplete = (session: Session) => {
+    if (restartingRef.current) return;
     swapPhase(() => {
       setResult(session);
       setRunning(false);
@@ -268,7 +273,7 @@ export default function TestPage({ showTitle = true }: { showTitle?: boolean }) 
                     <span className="sb-label">Live Speed</span>
                     <span className="sb-sub">words / min</span>
                   </div>
-                  <span className="sb-figure sb-figure-wpm">{Math.round(snapshot.wpm)}</span>
+                  <span className="sb-figure sb-figure-wpm">{snapshot.totalKeystrokes ? Math.round(snapshot.wpm) : '—'}</span>
                 </div>
 
                 <div className="sb-divider" />
@@ -279,14 +284,13 @@ export default function TestPage({ showTitle = true }: { showTitle?: boolean }) 
                     <span className="sb-sub">correct keys</span>
                   </div>
                   <span className="sb-figure sb-figure-acc">
-                    {(snapshot.accuracy * 100).toFixed(0)}
-                    <i>%</i>
+                    {snapshot.totalKeystrokes ? <>{(snapshot.accuracy * 100).toFixed(0)}<i>%</i></> : '—'}
                   </span>
                 </div>
               </div>
 
               {/* Typing box — the hero of the page */}
-              <div className="typing-frame" onKeyDownCapture={handleFirstKey}>
+              <div className="typing-frame">
                 {!running && snapshot.wpm === 0 && (
                   <div className="start-prompt">
                     <span className="pulsing-dot" />
@@ -294,10 +298,12 @@ export default function TestPage({ showTitle = true }: { showTitle?: boolean }) 
                   </div>
                 )}
                 <TypingArea
-                  language={language}
+                  language={running ? runLanguage : language}
                   mode="test"
                   forceComplete={running && secondsLeft === 0}
                   onComplete={handleComplete}
+                  onStart={handleFirstKey}
+                  onRestart={handleRestart}
                 />
               </div>
 
@@ -321,7 +327,7 @@ export default function TestPage({ showTitle = true }: { showTitle?: boolean }) 
                 <div className="hero-main">
                   <div className="hero-chips">
                     <span className="hero-chip">{selectedDuration}s test</span>
-                    <span className="hero-chip">{language.toUpperCase()}</span>
+                    <span className="hero-chip">{result.language.toUpperCase()}</span>
                     <TestGrade wpm={result.wpm} />
                   </div>
                   <div className="hero-figure" style={{ color: getGradeColor(result.wpm) }}>
