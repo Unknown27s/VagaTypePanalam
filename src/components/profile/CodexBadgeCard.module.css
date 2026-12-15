@@ -1,55 +1,45 @@
-.tile,.face {
-  color:#f6e8cd;
-  border:1px solid var(--ink,#bd9a5f);
-  background:
-    radial-gradient(ellipse at 50% 42%,rgba(var(--shade),.95),transparent 74%),
-    repeating-linear-gradient(135deg,#bda97b06 0 1px,transparent 1px 7px),
-    #0d1414;
-  text-align:center;
+.wrap { min-width: 0; height: 100%; font-family: var(--font-tamil, 'Noto Sans Tamil'), sans-serif; }
+.tile, .inner {
+  background: radial-gradient(ellipse at 28% 8%, #fff9e8, #f2dcb5 92%);
+  color: #253247;
+  border: 1px solid #9a674bd9;
+  box-shadow: inset 0 0 0 4px #fff7e5, inset 0 0 0 5px #ad7e5666, 0 6px 16px #080e1820;
 }
-.tile {
-  display:flex; flex-direction:column; align-items:center; justify-content:center;
-  width:100%; min-height:126px; gap:3px; cursor:pointer; padding:8px 4px;
-  border-radius:12px; box-shadow:inset 0 0 0 3px #121a19, inset 0 0 0 4px #e4c38231;
-  transition:transform .16s ease;
+.tile { display:flex; flex-direction:column; align-items:center; gap:5px; padding:10px; border-radius:14px; width:100%; height:100%; cursor:pointer; text-align:center; transition:transform .16s ease, box-shadow .16s ease; }
+.tile:hover { transform:translateY(-2px); box-shadow:inset 0 0 0 4px #fff7e5,inset 0 0 0 5px #aa573b,0 8px 18px #080e183f; }
+.picture {
+  display:flex; justify-content:center; align-items:center; min-width:0; width:100%;
+  background:radial-gradient(ellipse at 44% 58%,#344661,#16263b 75%);
+  border:1px solid #af7857; border-radius:47% 47% 5px 5px / 59% 59% 5px 5px;
 }
-.tile:hover { transform:translateY(-2px); }
-.tile[data-earned="false"] .art { opacity:.65; }
-.tile:focus-visible,.close:focus-visible,.flip:focus-visible,.reading a:focus-visible {
-  outline:2px solid #f6e8cd; outline-offset:3px;
-}
-.art {display:block; width:44px; height:44px; color:var(--ink); stroke:currentColor; fill:none; }
-.tier,.series,.progress {color:var(--ink); font-weight:700;}
-.tier,.series {text-transform:uppercase; letter-spacing:.09em;}
-.tile .tier {font-size:.57rem;}
-.tile .name {font:700 .73rem Georgia,serif; overflow-wrap:anywhere;}
-.progress {font:700 .72rem system-ui,sans-serif;}
-.dialog {
-  position:fixed; inset:0; margin:auto;
-  box-sizing:border-box; width:min(385px,calc(100vw - 24px)); max-width:none; max-height:calc(100dvh - 22px);
-  color:#f6e8cd; background:transparent; border:0; padding:0; border-radius:19px; overflow:auto;
-}
-.dialog::backdrop {background:#030708dc;}
-.face {
-  display:flex; flex-direction:column; align-items:center; min-height:425px; padding:33px 24px 20px;
-  position:relative; border-radius:19px; box-shadow:inset 0 0 0 5px #0f1513, inset 0 0 0 6px #e4c38247;
-}
-.close,.flip {
-  color:#f6e8cd; background:#0a1211; border:1px solid var(--ink); border-radius:999px;
-  cursor:pointer; display:inline-flex; align-items:center; justify-content:center; min-height:36px;
-}
-.close {position:absolute; right:12px; top:12px; width:36px;}
-.flip {gap:8px; padding:6px 15px; margin-top:auto; font-size:.82rem;}
-.series {font-size:.68rem; margin-bottom:6px;}
-.title {font:700 clamp(1.6rem,7vw,2.5rem) Georgia,serif; margin:4px 0 12px;}
-.frontBody,.backBody {padding:10px 0 20px; width:100%;}
-.frontBody .art {width:142px; height:142px; margin:0 auto 5px; }
-.frontBody .tier {font-size:.72rem; margin:4px 0;}
-.requirement {font-size:.87rem; line-height:1.45; margin:10px 0;}
-.reading {margin:10px 0; padding:0;}
-.reading blockquote {font:italic 1.16rem/1.55 Georgia,serif; margin:0 0 14px;}
-.reading blockquote[lang="ta"] {font:600 .96rem/1.95 'Noto Sans Tamil',sans-serif; overflow-wrap:break-word;}
-.reading figcaption,.meaning {font:400 .76rem/1.72 system-ui,sans-serif;}
-.reading figcaption,.reading a {color:var(--ink);}
-.meaning {margin:15px 0 0; color:#eddfc6;}
-@media(prefers-reduced-motion:reduce) { .tile {transition:none;} .tile:hover {transform:none;} }
+.art { display:block; width:min(100%,160px); height:auto; }
+.tile .art { width:min(100%,138px); }
+.tier { color:#723b32; font-size:.78rem; line-height:1.55; font-weight:700; margin:0; }
+.name { color:#20334a; font-family:var(--font-tamil, 'Noto Sans Tamil'), sans-serif; font-size:.91rem; font-weight:700; line-height:1.58; overflow-wrap:anywhere; }
+.status { display:inline-block; color:#624337; border:1px solid #94674c83; border-radius:99px; background:#fff9e6; padding:2px 9px; font-size:.75rem; font-weight:700; line-height:1.55; margin-top:auto; }
+.earned { color:#164431; background:#d6e7d0; border-color:#41725185; }
+.dialog { position:fixed; inset:0; margin:auto; padding:0; width:min(458px,calc(100vw - 22px)); max-width:none; max-height:calc(100dvh - 22px); overflow:auto; border:0; border-radius:20px; background:transparent; }
+.dialog::backdrop { background:#050a12dc; }
+.inner { border-radius:20px; padding:20px; }
+.heading { display:flex; align-items:start; justify-content:space-between; gap:10px; }
+.heading h3 { color:#20334a; font-family:var(--font-tamil,'Noto Sans Tamil'), sans-serif; font-size:clamp(1.14rem,5.5vw,1.65rem); line-height:1.55; margin:2px 0 0; }
+.close { display:grid; place-items:center; width:40px; height:40px; flex:none; border-radius:50%; background:#fff5dd; border:1px solid #9b7355; color:#263347; cursor:pointer; }
+.controls { margin:13px 0; display:grid; grid-template-columns:1fr 1fr; gap:4px; border:1px solid #a4775b; border-radius:9px; padding:3px; }
+.controls button { min-height:42px; border:0; border-radius:6px; color:#20334a; background:transparent; cursor:pointer; font-size:.9rem; font-weight:700; }
+.controls button[aria-pressed=true] { background:#1b3046; color:#fff3d8; }
+.body { min-height:244px; }
+.front { text-align:center; }
+.front .picture { max-width:280px; margin-inline:auto; }
+.front .art { width:min(100%,210px); }
+.front p { margin:10px auto 8px; font-size:.95rem; line-height:1.65; }
+.reverse { margin:0; padding:19px 13px; background:radial-gradient(ellipse at 50% 0,#304860,#192b41 70%); border:1px solid #aa7556; border-radius:20px; color:#fff0d3; text-align:center; line-height:1.65; min-height:233px; }
+.kuralLabel,.reverse a { color:#f3c98d; }
+.kuralLabel { margin:0 0 10px; font-weight:700; }
+.reverse blockquote { font:700 1rem/1.85 var(--font-tamil,'Noto Sans Tamil'), sans-serif; margin:8px 0; overflow-wrap:anywhere; }
+.reverse blockquote span {display:block}
+.reverse blockquote[lang=en] { font:700 1.14rem/1.65 Georgia,serif; }
+.reverse figcaption,.meaning {font-size:.85rem}
+.meaning { margin:13px 0 0; padding-top:12px; border-top:1px solid #d4ae7d55; }
+.tile:focus-visible,.close:focus-visible,.controls button:focus-visible,.reverse a:focus-visible { outline:3px solid #a55431; outline-offset:2px; }
+@media(max-width:500px){.inner{padding:16px 13px}.tile{padding:8px 7px}.name{font-size:.85rem}}
+@media(prefers-reduced-motion:reduce){.tile{transition:none}.tile:hover{transform:none}}

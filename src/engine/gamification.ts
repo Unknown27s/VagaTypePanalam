@@ -410,7 +410,7 @@ export function calculateEarnedBadges(
     }
 
     // 🔥 On Fire — 7-day streak
-    if (profile && profile.currentStreak >= 7) {
+    if (profile && Math.max(profile.currentStreak, profile.longestStreak) >= 7) {
         earned.push('on-fire');
     }
 
@@ -465,7 +465,7 @@ export function calculateEarnedBadges(
     }
 
     // Comeback King — Resume after 7+ day gap
-    if (profile && sessions.length >= 2) {
+    if (sessions.length >= 2) {
         const sortedDates = sessions
             .map((s) => s.startedAt)
             .sort((a, b) => a - b);
@@ -546,7 +546,7 @@ export function calculateBadgeProgress(
             };
 
         case 'on-fire':
-            const streak = profile?.currentStreak ?? 0;
+            const streak = Math.max(profile?.currentStreak ?? 0, profile?.longestStreak ?? 0);
             return {
                 badgeId,
                 current: streak,

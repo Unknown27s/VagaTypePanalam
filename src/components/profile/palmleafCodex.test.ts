@@ -1,22 +1,42 @@
 import { describe, expect, it } from 'vitest';
-import { CODEX_CARDS, getCodexCard, getCodexKural } from './palmleafCodex';
+import { calculateEarnedBadges, calculateBadgeProgress } from '@/engine/gamification';
+import type { Session, UserProfile } from '@/db/schema';
+import { ACHIEVEMENT_ART, ACHIEVEMENT_CARDS, getAchievementCard, getAchievementReading } from './palmleafCodex';
 
-describe('The Palmleaf Codex', () => {
-  it('has seven card designs across five difficulty tiers', () => {
-    expect(Object.keys(CODEX_CARDS)).toHaveLength(7);
-    expect(new Set(Object.values(CODEX_CARDS).map(card => card.tier)).size).toBe(5);
+describe('Tamil achievement cards', () => {
+  it('supports twelve existing achievement IDs and five difficulty tiers', () => {
+    expect(Object.keys(ACHIEVEMENT_CARDS)).toHaveLength(12);
+    expect(new Set(Object.values(ACHIEVEMENT_CARDS).map(card => card.tier)).size).toBe(5);
   });
-  it('uses the letters couplet for Tamil Scribe even in English stats', () => {
-    expect(getCodexKural('tamil-typist', 'en')?.number).toBe(392);
-    expect(getCodexKural('tamil-typist', 'ta')?.lines[0]).toContain('எழுத்தென்ப');
+  it('includes original art, Tamil titles and a back for every card', () => {
+    for (const [id, card] of Object.entries(ACHIEVEMENT_CARDS)) {
+      expect(card.title).toMatch(/[\u0b80-\u0bff]/);
+      expect(card.mission).toMatch(/[\u0b80-\u0bff]/);
+      expect(card.art === 'scroll' || card.art in ACHIEVEMENT_ART).toBe(true);
+      expect(getAchievementReading(id as keyof typeof ACHIEVEMENT_CARDS)).toBeTruthy();
+    }
   });
-  it('uses an English quote when appropriate and a related couplet in Tamil', () => {
-    expect(getCodexKural('on-fire', 'en')).toBeNull();
-    expect(getCodexCard('on-fire')?.quote).toContain('flame');
-    expect(getCodexKural('on-fire', 'ta')?.number).toBe(619);
+  it('keeps Tamil reading and English quote attached to the badge', () => {
+    expect(getAchievementReading('tamil-typist')).toMatchObject({type:'kural',number:392});
+    expect(getAchievementReading('comeback-king')).toMatchObject({type:'kural',number:666});
+    expect(getAchievementReading('speed-demon')).toMatchObject({type:'quote',quote:'Find your rhythm, and let speed follow.'});
+    expect(getAchievementCard('perfectionist')).toBeUndefined();
   });
-  it('leaves achievements outside the collection unchanged', () => {
-    expect(getCodexCard('perfectionist')).toBeUndefined();
-    expect(getCodexKural('perfectionist', 'ta')).toBeNull();
+});
+
+describe('Collectible unlocks', () => {
+  const week = 7 * 24 * 60 * 60 * 1000;
+  const sessions = [
+    {startedAt: 0, wpm: 20, accuracy: .9, durationMs: 60000, totalChars: 100, language: 'ta'},
+    {startedAt: week, wpm: 20, accuracy: .9, durationMs: 60000, totalChars: 100, language: 'en'},
+  ] as Session[];
+  it('retains Ember Keeper after a break and earns Phoenix', () => {
+    const profile = {currentStreak: 1, longestStreak: 7, currentLevel: 1, unlockedKeys: []} as unknown as UserProfile;
+    expect(calculateEarnedBadges(sessions, profile).earned).toEqual(expect.arrayContaining(['on-fire', 'comeback-king']));
+    expect(calculateBadgeProgress('on-fire', sessions, profile).percentage).toBe(100);
+  });
+  it('shows the same Phoenix progress and unlock for a local guest', () => {
+    expect(calculateBadgeProgress('comeback-king', sessions, null).percentage).toBe(100);
+    expect(calculateEarnedBadges(sessions, null).earned).toContain('comeback-king');
   });
 });
