@@ -409,10 +409,16 @@ export default function StatsPage() {
 
         .stats-empty {
           display: flex;
+          flex-direction: column;
           align-items: center;
           justify-content: center;
+          gap: var(--space-lg);
           min-height: calc(100dvh - var(--header-height, 64px) - 80px);
           padding: 2rem 1rem;
+        }
+
+        .stats-empty .achievements-section {
+          width: min(100%, 70rem);
         }
 
         .stats-empty-card {
