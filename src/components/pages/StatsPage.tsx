@@ -13,21 +13,18 @@ import { formatDuration, getLocalDateString } from '@/engine/statsCalculator';
 import {
   calculateGamificationStats,
   calculateBadgeProgress,
-  calculateEarnedBadges,
-  getActiveBadge,
   getBadgesByCategory,
   getCurrentSeasonChallenge,
   BADGES,
   type GamificationStats,
-  type BadgeId,
+  type BadgeCategory,
 } from '@/engine/gamification';
 import type { Session, KeyStat, UserProfile } from '@/db/schema';
 import { ProfileCard } from '@/components/profile/ProfileCard';
 import { MasteryDonut } from '@/components/profile/MasteryDonut';
 import { SeasonChallenge } from '@/components/profile/SeasonChallenge';
+import { BadgeFilter } from '@/components/profile/BadgeFilter';
 import { BadgeCard } from '@/components/profile/BadgeCard';
-import { CodexBadgeCard } from '@/components/profile/CodexBadgeCard';
-import { ACHIEVEMENT_CARDS, ACHIEVEMENT_LEVELS, getAchievementCard } from '@/components/profile/palmleafCodex';
 
 import { WpmAreaChart } from '@/components/profile/WpmAreaChart';
 import { SkillRadarChart } from '@/components/profile/SkillRadarChart';
@@ -41,12 +38,12 @@ import { OW_TAMIL_LAYOUT, OW_TAMIL_TO_PHYSICAL } from '@/data/keyboards/owTamil'
 export default function StatsPage() {
   const { language } = useUIStore();
   const { fetchGamification } = useGamificationStore();
-  const [allSessions, setAllSessions] = useState<Session[]>([]);
+  const [sessions, setSessions] = useState<Session[]>([]);
   const [keyStats, setKeyStats] = useState<KeyStat[]>([]);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'speed' | 'heatmap'>('speed');
-  const [badgeLevel, setBadgeLevel] = useState(-1);
+  const [badgeCategory, setBadgeCategory] = useState<BadgeCategory>('all');
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -56,7 +53,7 @@ export default function StatsPage() {
         getKeyStatsByLanguage(language),
         getProfile(),
       ]);
-      setAllSessions(_sessions);
+      setSessions(_sessions.filter((s) => s.language === language));
       setKeyStats(_keyStats);
       setProfile(_profile);
     } catch {
@@ -74,8 +71,6 @@ export default function StatsPage() {
     window.addEventListener('typing-progress-updated', loadData);
     return () => window.removeEventListener('typing-progress-updated', loadData);
   }, [loadData]);
-
-  const sessions = useMemo(() => allSessions.filter((session) => session.language === language), [allSessions, language]);
 
   const gamStats = useMemo<GamificationStats | null>(() => {
     if (sessions.length === 0) return null;
@@ -100,37 +95,17 @@ export default function StatsPage() {
     [keyStats],
   );
 
-  const collectionBadgeIds = [...new Set<BadgeId>([...Object.keys(ACHIEVEMENT_CARDS) as BadgeId[], ...getBadgesByCategory('all')])];
-  const filteredBadgeIds = collectionBadgeIds.filter(id => badgeLevel < 0 || getAchievementCard(id)?.tier === badgeLevel);
-  const earnedBadgeIds = new Set<BadgeId>(calculateEarnedBadges(allSessions, profile).earned);
-  const achievements = (
-    <section className="achievements-section" lang="ta" aria-labelledby="achievements-title">
-      <div className="section-header">
-        <h2 id="achievements-title" className="section-title">சாதனை அட்டைகள்</h2>
-        <span className="badge-count">
-          {collectionBadgeIds.filter(id => earnedBadgeIds.has(id)).length}/{collectionBadgeIds.length}
-        </span>
-      </div>
-      <div className="achievement-levels" role="group" aria-label="சிரம நிலை">
-        {['அனைத்தும்', ...ACHIEVEMENT_LEVELS].map((label, index) => (
-          <button type="button" key={label} onClick={() => setBadgeLevel(index - 1)} aria-pressed={badgeLevel === index - 1}>{label}</button>
-        ))}
-      </div>
-      {filteredBadgeIds.length === 0 && <p>இந்த நிலையில் அட்டைகள் இல்லை.</p>}
-      <div className="badges-grid">
-        {filteredBadgeIds.map((badgeId) => {
-          const badge = getActiveBadge(badgeId) ?? BADGES[badgeId];
-          if (!badge) return null;
-          const earned = earnedBadgeIds.has(badgeId);
-          const progress = calculateBadgeProgress(badgeId, allSessions, profile);
-          const card = getAchievementCard(badgeId);
-          return card
-            ? <CodexBadgeCard key={badgeId} badge={badge} earned={earned} progress={progress} card={card} />
-            : <div key={badgeId} lang="en" className="legacy-achievement"><BadgeCard badge={badge} earned={earned} progress={progress} /></div>;
-        })}
-      </div>
-    </section>
-  );
+  const filteredBadgeIds = useMemo(() => {
+    return getBadgesByCategory(badgeCategory);
+  }, [badgeCategory]);
+
+  const badgeProgressMap = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const badgeId of Object.keys(BADGES)) {
+      map.set(badgeId, calculateBadgeProgress(badgeId as any, sessions, profile));
+    }
+    return map;
+  }, [sessions, profile]);
 
   return (
     <div className="profile-page">
@@ -159,7 +134,6 @@ export default function StatsPage() {
                 </Link>
               </div>
             </div>
-            {achievements}
           </div>
         )
       ) : (
@@ -188,7 +162,30 @@ export default function StatsPage() {
               <SeasonChallenge progress={seasonProgress} />
             </section>
 
-            {achievements}
+            <section className="achievements-section">
+              <div className="section-header">
+                <h2 className="section-title">Achievements</h2>
+                <span className="badge-count">
+                  {gamStats.badges.length}/{Object.keys(BADGES).length}
+                </span>
+              </div>
+              <BadgeFilter onCategoryChange={setBadgeCategory} initialCategory="all" />
+              <div className="badges-grid">
+                {filteredBadgeIds.map((badgeId) => {
+                  const badge = BADGES[badgeId];
+                  const earned = gamStats.badges.includes(badgeId);
+                  const progress = badgeProgressMap.get(badgeId);
+                  return (
+                    <BadgeCard
+                      key={badgeId}
+                      badge={badge}
+                      earned={earned}
+                      progress={progress}
+                    />
+                  );
+                })}
+              </div>
+            </section>
 
             <section className="activity-section">
               <div className="section-header">
@@ -308,35 +305,9 @@ export default function StatsPage() {
           padding: var(--space-lg);
         }
 
-        .achievement-levels {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 7px;
-          margin: 9px 0 16px;
-        }
-        .achievement-levels button {
-          min-height: 40px;
-          padding: 5px 11px;
-          color: var(--text-primary);
-          background: var(--bg-surface);
-          border: 1px solid var(--border-default);
-          border-radius: 22px;
-          cursor: pointer;
-          font: 600 .82rem/1.6 var(--font-tamil), sans-serif;
-        }
-        .achievement-levels button[aria-pressed="true"] {
-          color: #fff4dc;
-          background: #263d56;
-          border-color: #a98061;
-        }
-        .achievement-levels button:focus-visible {
-          outline: 2px solid #b07755;
-          outline-offset: 2px;
-        }
-        .legacy-achievement { display: flex; align-items: center; justify-content: center; }
         .badges-grid {
           display: grid;
-          grid-template-columns: repeat(auto-fill, minmax(min(100%, 155px), 1fr));
+          grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
           gap: var(--space-sm);
         }
 
@@ -438,16 +409,10 @@ export default function StatsPage() {
 
         .stats-empty {
           display: flex;
-          flex-direction: column;
           align-items: center;
           justify-content: center;
-          gap: var(--space-lg);
           min-height: calc(100dvh - var(--header-height, 64px) - 80px);
           padding: 2rem 1rem;
-        }
-
-        .stats-empty .achievements-section {
-          width: min(100%, 70rem);
         }
 
         .stats-empty-card {
@@ -533,7 +498,7 @@ export default function StatsPage() {
 
         @media (max-width: 640px) {
           .profile-layout { padding: var(--space-md); }
-          .badges-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .badges-grid { grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); }
         }
       `}</style>
     </div>
