@@ -13,11 +13,14 @@ import { formatDuration, getLocalDateString } from '@/engine/statsCalculator';
 import {
   calculateGamificationStats,
   calculateBadgeProgress,
+  calculateEarnedBadges,
+  getActiveBadge,
   getBadgesByCategory,
   getCurrentSeasonChallenge,
   BADGES,
   type GamificationStats,
   type BadgeCategory,
+  type BadgeId,
 } from '@/engine/gamification';
 import type { Session, KeyStat, UserProfile } from '@/db/schema';
 import { ProfileCard } from '@/components/profile/ProfileCard';
@@ -25,6 +28,8 @@ import { MasteryDonut } from '@/components/profile/MasteryDonut';
 import { SeasonChallenge } from '@/components/profile/SeasonChallenge';
 import { BadgeFilter } from '@/components/profile/BadgeFilter';
 import { BadgeCard } from '@/components/profile/BadgeCard';
+import { CodexBadgeCard } from '@/components/profile/CodexBadgeCard';
+import { getCodexCard } from '@/components/profile/palmleafCodex';
 
 import { WpmAreaChart } from '@/components/profile/WpmAreaChart';
 import { SkillRadarChart } from '@/components/profile/SkillRadarChart';
@@ -38,7 +43,7 @@ import { OW_TAMIL_LAYOUT, OW_TAMIL_TO_PHYSICAL } from '@/data/keyboards/owTamil'
 export default function StatsPage() {
   const { language } = useUIStore();
   const { fetchGamification } = useGamificationStore();
-  const [sessions, setSessions] = useState<Session[]>([]);
+  const [allSessions, setAllSessions] = useState<Session[]>([]);
   const [keyStats, setKeyStats] = useState<KeyStat[]>([]);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
@@ -53,7 +58,7 @@ export default function StatsPage() {
         getKeyStatsByLanguage(language),
         getProfile(),
       ]);
-      setSessions(_sessions.filter((s) => s.language === language));
+      setAllSessions(_sessions);
       setKeyStats(_keyStats);
       setProfile(_profile);
     } catch {
@@ -71,6 +76,8 @@ export default function StatsPage() {
     window.addEventListener('typing-progress-updated', loadData);
     return () => window.removeEventListener('typing-progress-updated', loadData);
   }, [loadData]);
+
+  const sessions = useMemo(() => allSessions.filter((session) => session.language === language), [allSessions, language]);
 
   const gamStats = useMemo<GamificationStats | null>(() => {
     if (sessions.length === 0) return null;
@@ -95,17 +102,32 @@ export default function StatsPage() {
     [keyStats],
   );
 
-  const filteredBadgeIds = useMemo(() => {
-    return getBadgesByCategory(badgeCategory);
-  }, [badgeCategory]);
-
-  const badgeProgressMap = useMemo(() => {
-    const map = new Map<string, any>();
-    for (const badgeId of Object.keys(BADGES)) {
-      map.set(badgeId, calculateBadgeProgress(badgeId as any, sessions, profile));
-    }
-    return map;
-  }, [sessions, profile]);
+  const filteredBadgeIds = getBadgesByCategory(badgeCategory);
+  const collectionBadgeIds = getBadgesByCategory('all');
+  const earnedBadgeIds = new Set<BadgeId>(calculateEarnedBadges(allSessions, profile).earned);
+  const achievements = (
+    <section className="achievements-section">
+      <div className="section-header">
+        <h2 className="section-title">The Palmleaf Codex</h2>
+        <span className="badge-count">
+          {collectionBadgeIds.filter(id => earnedBadgeIds.has(id)).length}/{collectionBadgeIds.length}
+        </span>
+      </div>
+      <BadgeFilter onCategoryChange={setBadgeCategory} initialCategory={badgeCategory} />
+      <div className="badges-grid">
+        {filteredBadgeIds.map((badgeId) => {
+          const badge = getActiveBadge(badgeId) ?? BADGES[badgeId];
+          if (!badge) return null;
+          const earned = earnedBadgeIds.has(badgeId);
+          const progress = calculateBadgeProgress(badgeId, allSessions, profile);
+          const card = getCodexCard(badgeId);
+          return card
+            ? <CodexBadgeCard key={badgeId} badge={badge} earned={earned} progress={progress} card={card} language={language} />
+            : <BadgeCard key={badgeId} badge={badge} earned={earned} progress={progress} />;
+        })}
+      </div>
+    </section>
+  );
 
   return (
     <div className="profile-page">
@@ -134,6 +156,7 @@ export default function StatsPage() {
                 </Link>
               </div>
             </div>
+            {achievements}
           </div>
         )
       ) : (
@@ -162,30 +185,7 @@ export default function StatsPage() {
               <SeasonChallenge progress={seasonProgress} />
             </section>
 
-            <section className="achievements-section">
-              <div className="section-header">
-                <h2 className="section-title">Achievements</h2>
-                <span className="badge-count">
-                  {gamStats.badges.length}/{Object.keys(BADGES).length}
-                </span>
-              </div>
-              <BadgeFilter onCategoryChange={setBadgeCategory} initialCategory="all" />
-              <div className="badges-grid">
-                {filteredBadgeIds.map((badgeId) => {
-                  const badge = BADGES[badgeId];
-                  const earned = gamStats.badges.includes(badgeId);
-                  const progress = badgeProgressMap.get(badgeId);
-                  return (
-                    <BadgeCard
-                      key={badgeId}
-                      badge={badge}
-                      earned={earned}
-                      progress={progress}
-                    />
-                  );
-                })}
-              </div>
-            </section>
+            {achievements}
 
             <section className="activity-section">
               <div className="section-header">
